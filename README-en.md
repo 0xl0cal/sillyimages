@@ -239,7 +239,6 @@ Line format: `full-name (primary-trigger) — description`. If only one lorebook
 - Available models are loaded from `GET /api/models` using the configured token. Model names, reference support, and negative prompt support come from the API response.
 - **Send character descriptions** can omit descriptions, add the regular description block, or append persona and character to the end of the prompt as `\| description` lines. Images are sent only to models that support references.
 - For NovelAI models, the selected style is added as a plain prefix without the `[STYLE: ...]` wrapper.
-- Can return video (`media_kind: "video"`) — the "Enable video generation" option.
 
 ## How generation works
 

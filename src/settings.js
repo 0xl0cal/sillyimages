@@ -316,8 +316,6 @@ export const defaultSettings = Object.freeze({
     naisteraCharacterDescriptionsMode: 'as-is',
     naisteraSendCharAvatar: false,
     naisteraSendUserAvatar: false,
-    naisteraVideoTest: false,
-    naisteraVideoEveryN: 1,
     naisteraPolling: false,
     naisteraPollIntervalMs: 3000,
     naisteraPollTimeoutMs: 600000,
@@ -417,8 +415,6 @@ export const CONNECTION_FIELDS = Object.freeze([
     'naisteraCharacterDescriptionsMode',
     'naisteraSendCharAvatar',
     'naisteraSendUserAvatar',
-    'naisteraVideoTest',
-    'naisteraVideoEveryN',
     'naisteraPolling',
     'naisteraPollIntervalMs',
     'naisteraPollTimeoutMs',
@@ -679,11 +675,6 @@ export function normalizeNaisteraCharacterDescriptionsMode(value) {
     return ['none', 'as-is', 'character-prompt'].includes(value) ? value : 'as-is';
 }
 
-export function normalizeNaisteraVideoFrequency(value) {
-    const numeric = Number.parseInt(String(value ?? '').trim(), 10);
-    if (!Number.isFinite(numeric) || numeric < 1) return 1;
-    return Math.min(numeric, 999);
-}
 
 export function normalizeImageContextCount(value) {
     const numeric = Number.parseInt(String(value ?? '').trim(), 10);
@@ -708,12 +699,6 @@ export function getAssistantMessageOrdinal(messageId) {
     return Math.max(1, messageId + 1);
 }
 
-export function shouldTriggerNaisteraVideoForMessage(messageId, everyN) {
-    const normalizedEveryN = normalizeNaisteraVideoFrequency(everyN);
-    if (normalizedEveryN <= 1) return true;
-    const ordinal = getAssistantMessageOrdinal(messageId);
-    return ordinal % normalizedEveryN === 0;
-}
 
 // ----- Endpoint normalization -----
 

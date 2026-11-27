@@ -1,7 +1,7 @@
 /** Naistera model catalog, generation parameters and job polling. */
 import {
     getSettings, iigLog, normalizeNaisteraModel, isNaisteraNovelAIModel,
-    normalizeNaisteraCharacterDescriptionsMode, normalizeNaisteraVideoFrequency, getEffectiveEndpoint,
+    normalizeNaisteraCharacterDescriptionsMode, getEffectiveEndpoint,
     getEffectiveRefInstruction, getEffectiveNegativePrompt,
 } from './settings.js';
 import { abortableDelay, fetchWithTimeout, ProviderError, isRetryableHttpStatus } from './utils.js';
@@ -258,8 +258,6 @@ export class NaisteraProvider extends Provider {
         if (!this.modelCatalog.has(model)) await this.fetchModels(settings, options.signal);
         if (!this.supportsReferences({ ...settings, naisteraModel: model })) references = [];
         const preset = options.preset || null;
-        const wantsVideoTest = Boolean(options.videoTestMode);
-        const videoEveryN = normalizeNaisteraVideoFrequency(options.videoEveryN ?? settings.naisteraVideoEveryN);
         const wrapStyle = options.wrapStyle ?? !isNaisteraNovelAIModel(model);
         let fullPrompt = buildFinalGenerationPrompt(
             prompt,
@@ -305,10 +303,6 @@ export class NaisteraProvider extends Provider {
                     description: getReferenceDescription(ref),
                 }))
                 .filter((ref) => ref.image);
-        }
-        if (wantsVideoTest) {
-            body.video_test_mode = true;
-            body.video_test_every_n_messages = videoEveryN;
         }
         if (settings.naisteraPolling) {
             body.sync = false;
@@ -377,13 +371,8 @@ export class NaisteraProvider extends Provider {
                 providerId: 'naistera',
             });
         }
-        if (result.media_kind === 'video') {
-            return {
-                kind: 'video',
-                dataUrl: result.data_url,
-                posterDataUrl: result.poster_data_url || '',
-                contentType: result.content_type || 'video/mp4',
-            };
+        if (result.media_kind === 'video' || /^data:video\//i.test(result.data_url)) {
+            throw new ProviderError({ message: t`Expected an image from Naistera`, code: 'invalid_response', retryable: false, providerId: this.id });
         }
         return result.data_url;
     }

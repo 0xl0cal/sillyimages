@@ -1,6 +1,6 @@
 /** API settings rendering, model controls and connection-profile events. */
 import {
-    getSettings, saveSettings, iigLog, normalizeNaisteraModel, normalizeNaisteraVideoFrequency,
+    getSettings, saveSettings, iigLog, normalizeNaisteraModel,
     normalizeImageContextCount, normalizeConfiguredEndpoint, shouldReplaceEndpointForApiType, getEndpointPlaceholder,
     ensureConnectionProfiles, getActiveConnectionProfile, createConnectionProfile,
     saveCurrentIntoProfile, loadConnectionProfile, renameConnectionProfile, removeConnectionProfile,
@@ -150,9 +150,8 @@ export function buildUpdateVisibility(settings, updateReferenceAvailability) {
         syncNegativePromptInputs(settings);
         document.getElementById('iig_naistera_character_descriptions_row')?.classList.toggle('iig-hidden', !isNaistera);
         document.getElementById('iig_naistera_aspect_row')?.classList.toggle('iig-hidden', !isNaistera);
-        document.getElementById('iig_naistera_video_section')?.classList.toggle('iig-hidden', !isNaistera);
+        document.getElementById('iig_naistera_polling_section')?.classList.toggle('iig-hidden', !isNaistera);
         document.getElementById('iig_naistera_polling_row')?.classList.toggle('iig-hidden', !(isNaistera && settings.naisteraPolling));
-        document.getElementById('iig_naistera_video_frequency_row')?.classList.toggle('iig-hidden', !(isNaistera && settings.naisteraVideoTest));
         document.getElementById('iig_naistera_refs_section')?.classList.toggle('iig-hidden', !naisteraRefsSupported);
         document.getElementById('iig_naistera_use_active_persona_avatar_row')?.classList.toggle('iig-hidden', !(naisteraRefsSupported && settings.naisteraSendUserAvatar));
         document.getElementById('iig_naistera_user_avatar_row')?.classList.toggle(
@@ -474,7 +473,7 @@ export function buildApiSettingsSectionHtml(settings = getSettings()) {
                 </div>
             </div>
 
-            <div class="iig-settings-card-nested ${settings.apiType === 'naistera' ? '' : 'iig-hidden'}" id="iig_naistera_video_section">
+            <div class="iig-settings-card-nested ${settings.apiType === 'naistera' ? '' : 'iig-hidden'}" id="iig_naistera_polling_section">
                 <h4>${t`Polling`}</h4>
                 <label class="checkbox_label">
                     <input type="checkbox" id="iig_naistera_polling" ${settings.naisteraPolling ? 'checked' : ''}>
@@ -488,19 +487,6 @@ export function buildApiSettingsSectionHtml(settings = getSettings()) {
                     <div class="flex1">
                         <label for="iig_naistera_poll_timeout">${t`Poll timeout (ms)`}</label>
                         <input type="number" id="iig_naistera_poll_timeout" class="text_pole" min="30000" max="900000" step="10000" value="${Number(settings.naisteraPollTimeoutMs) || 600000}">
-                    </div>
-                </div>
-
-                <h4>${t`Video`}</h4>
-                <label class="checkbox_label">
-                    <input type="checkbox" id="iig_naistera_video_test" ${settings.naisteraVideoTest ? 'checked' : ''}>
-                    <span>${t`Enable video generation`}</span>
-                </label>
-                <div class="iig-video-frequency-row ${settings.naisteraVideoTest ? '' : 'iig-hidden'}" id="iig_naistera_video_frequency_row">
-                    <div class="iig-video-frequency-input">
-                        <span>${t`Every`}</span>
-                        <input type="number" id="iig_naistera_video_every_n" class="text_pole" min="1" max="999" step="1" value="${normalizeNaisteraVideoFrequency(settings.naisteraVideoEveryN)}">
-                        <span>${t`messages.`}</span>
                     </div>
                 </div>
             </div>
@@ -692,8 +678,6 @@ function applyProfileValuesToInputs(settings) {
     setVal('iig_novelai_aspect_ratio', settings.novelaiAspectRatio);
     setVal('iig_naistera_character_descriptions_mode', settings.naisteraCharacterDescriptionsMode);
     setVal('iig_naistera_aspect_ratio', settings.naisteraAspectRatio);
-    setChk('iig_naistera_video_test', settings.naisteraVideoTest);
-    setVal('iig_naistera_video_every_n', settings.naisteraVideoEveryN);
     setChk('iig_naistera_polling', settings.naisteraPolling);
     setVal('iig_naistera_poll_interval', settings.naisteraPollIntervalMs);
     setVal('iig_naistera_poll_timeout', settings.naisteraPollTimeoutMs);
@@ -1073,11 +1057,6 @@ export function bindApiSectionEvents(settings, updateVisibility) {
         });
     }
 
-    document.getElementById('iig_naistera_video_test')?.addEventListener('change', (e) => {
-        settings.naisteraVideoTest = e.target.checked;
-        saveSettings();
-        updateVisibility();
-    });
 
     document.getElementById('iig_naistera_polling')?.addEventListener('change', (e) => {
         settings.naisteraPolling = e.target.checked;
@@ -1099,12 +1078,6 @@ export function bindApiSectionEvents(settings, updateVisibility) {
         saveSettings();
     });
 
-    document.getElementById('iig_naistera_video_every_n')?.addEventListener('input', (e) => {
-        const normalized = normalizeNaisteraVideoFrequency(e.target.value);
-        settings.naisteraVideoEveryN = normalized;
-        e.target.value = String(normalized);
-        saveSettings();
-    });
 
     // A1111 params: range + number pairs (synced both ways)
     const bindRangePair = (rangeId, numberId, key, parser) => {

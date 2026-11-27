@@ -79,6 +79,8 @@ const server = createServer((req, res) => {
     try {
         await page.goto(`http://127.0.0.1:${server.address().port}`);
         await page.waitForFunction(() => window.ready);
+        assert.equal(await page.locator('#iig_naistera_video_test').count(),0);
+        assert.equal(await page.locator('#iig_naistera_polling').count(),1);
         await page.locator('[data-section-id="iig_api_section"] > summary').click();
         await page.locator('#iig_api_section .iig-settings-group').evaluateAll(groups => groups.forEach(g => g.open = true));
         await page.locator('#iig_refresh_naistera_models').click();
