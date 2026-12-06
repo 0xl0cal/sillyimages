@@ -13,21 +13,19 @@ import {
     syncCharacterGenerationHistory,
 } from './references.js';
 import {
+    checkFileExists,
     normalizeStoredImagePath,
     listCharacterGenerationPaths,
     readFileAsDataUrl,
     sanitizeForHtml,
     saveImageToFile,
 } from './utils.js';
-import {
-    extractGeneratedImageUrlsFromText,
-    getMessageRenderText,
-} from './parser.js';
+import { getGalleryImageUrls } from './parser.js';
 import { t } from './i18n.js';
 import { downloadReferenceImageFromUrl } from './referenceTransfer.js';
 import { fetchUserAvatars, getCachedUserAvatars } from './avatarPicker.js';
 import { Popup } from '../../../../popup.js';
-import { deleteGenerationImages, planGenerationImageDeletion } from './generationImages.js';
+import { deleteGenerationImages, mapLimited, planGenerationImageDeletion } from './generationImages.js';
 import { observeLibraryImages } from './libraryImages.js';
 
 let selectedKind = 'char';
@@ -678,19 +676,15 @@ async function refreshCharacterGenerations(state, button, settings) {
         const contextChatCandidates = state.key === getCurrentCharacterReferenceKey()
             ? [...new Set([...(Array.isArray(context.chat) ? context.chat : [])]
                 .reverse()
-                .flatMap((message) => extractGeneratedImageUrlsFromText(getMessageRenderText(message, settings)))
+                .flatMap(getGalleryImageUrls)
                 .filter((path) => /\.(?:png|jpe?g|webp|gif)(?:[?#].*)?$/i.test(path)))]
             : [];
         const folderImagePaths = await listCharacterGenerationPaths(folder);
         if (!isCurrent()) return;
-        const contextChatPaths = (await Promise.all(contextChatCandidates.map(async (path) => {
-            try {
-                const imageResponse = await fetch(path, { method: 'HEAD' });
-                return imageResponse.ok ? path : '';
-            } catch (_error) {
-                return '';
-            }
-        }))).filter(Boolean);
+        const listed = new Set(folderImagePaths);
+        const contextChatPaths = (await mapLimited(contextChatCandidates, async path =>
+            listed.has(path) || await checkFileExists(path) ? path : ''
+        )).filter(Boolean);
         if (!isCurrent()) return;
         const generations = syncCharacterGenerationHistory(
             state.key,

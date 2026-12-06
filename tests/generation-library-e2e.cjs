@@ -84,6 +84,27 @@ const server=createServer((req,res)=>{
             const click=async selector=>{if(mode==='mobile')await page.locator(selector).tap();else await page.locator(selector).click();};
             const ids=()=>page.evaluate(()=>app.settings.characterReferenceLibrary.characters['avatar:a.png'].generations.map(g=>g.id));
             const idle=()=>page.waitForFunction(()=>!document.querySelector('.iig-library-generations-clear-all').disabled&&!document.querySelector('#confirm-delete'));
+            await reset();
+            await page.evaluate(()=>{
+                const tag=name=>'<img data-iig-instruction="{}" src="/user/images/Chat/'+name+'.png">';
+                context.chat=[{mes:tag('active'),swipe_id:1,swipes:[tag('inactive'),tag('active')],
+                    swipe_info:[{extra:{extblocks:tag('block'),display_text:tag('display')+tag('inactive')}},{}]}];
+            });
+            await click('.iig-library-generations-refresh');
+            await page.waitForFunction(()=>notes.some(note=>note[0]==='success'));
+            const discovered=await page.locator('.iig-library-generation-item img').evaluateAll(images=>images.map(img=>img.dataset.iigFullSrc));
+            for(const name of ['active','inactive','block','display'])assert.ok(discovered.includes('/user/images/Chat/'+name+'.png'),'Discover '+name);
+            assert.equal(discovered.length,61); // 57 generated folder files and four distinct chat images.
+            assert.equal(new Set(discovered).size,61);
+            const restored=await page.evaluate(async prefix=>{
+                const refs=await import(prefix+'src/references.js'),key='avatar:a.png',settings=app.settings;
+                const saved=settings.characterReferenceLibrary.characters[key];
+                settings.characterReferenceLibrary.characters[key]=JSON.parse(JSON.stringify(saved));
+                refs.recordCharacterGeneration('/user/images/Chat/new.png','new',settings,key);
+                return refs.getCharacterLibraryEntry('char',key,settings).generations.length;
+            },prefix);
+            assert.equal(restored,62,'Reading saved history and recording another generation retain the whole library');
+            checks.push(mode+': discovery includes all swipe variants and retains more than 48 generations across saves');
             for(const scenario of ['leave-owner','enter-owner','edit-chat','delete-owner','replace-owner','new-generation','edit-current-editor','edit-other-editor']){
                 await reset();
                 if(scenario==='enter-owner')await click('[data-library-key="avatar:b.png"].iig-library-entity');

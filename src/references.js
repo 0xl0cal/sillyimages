@@ -38,7 +38,6 @@ const PERSONAS_MODULE_PATHS = Object.freeze([
 
 let personasModulePromise = null;
 const temporaryPrimaryReferenceIds = new Map();
-const MAX_CHARACTER_GENERATIONS = 48;
 const normalizedEntries = new WeakSet();
 
 function makeCharacterLibraryItemId(prefix) {
@@ -78,8 +77,7 @@ function normalizeCharacterLibraryEntry(raw) {
         appearanceItems: (Array.isArray(raw?.appearanceItems) ? raw.appearanceItems : []).map(normalizeCharacterAppearanceItem),
         generations: (Array.isArray(raw?.generations) ? raw.generations : [])
             .map(normalizeCharacterGeneration)
-            .filter(Boolean)
-            .slice(0, MAX_CHARACTER_GENERATIONS),
+            .filter(Boolean),
     };
 }
 
@@ -304,7 +302,7 @@ export function recordCharacterGeneration(imagePath, prompt = '', settings = get
     entry.generations = [
         generation,
         ...entry.generations.filter((item) => item.imagePath !== normalizedPath),
-    ].slice(0, MAX_CHARACTER_GENERATIONS);
+    ];
     saveSettings();
     return generation;
 }
@@ -322,8 +320,7 @@ export function syncCharacterGenerationHistory(key, imagePaths, settings = getSe
             imagePath,
             prompt: '',
             createdAt: Date.now() - index,
-        })
-        .slice(0, MAX_CHARACTER_GENERATIONS);
+        });
     saveSettings();
     return entry.generations;
 }

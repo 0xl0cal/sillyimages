@@ -82,6 +82,17 @@ export function replaceTagInMessageSource(message, tag, replacement) {
     }
 }
 
+// Gallery discovery reads saved variants; prompt context uses only the active reply.
+export function getGalleryImageUrls(message) {
+    const texts = new Set([message?.mes, message?.extra?.display_text, message?.extra?.extblocks]);
+    if (Array.isArray(message?.swipes)) for (const text of message.swipes) texts.add(text);
+    if (Array.isArray(message?.swipe_info)) for (const swipe of message.swipe_info) {
+        texts.add(swipe?.extra?.display_text);
+        texts.add(swipe?.extra?.extblocks);
+    }
+    return [...texts].filter(text => typeof text === 'string').flatMap(extractGeneratedImageUrlsFromText);
+}
+
 export function extractGeneratedImageUrlsFromText(text) {
     const urls = [];
     const seen = new Set();

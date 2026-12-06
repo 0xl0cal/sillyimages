@@ -44,7 +44,7 @@ function referenceImages(settings) {
     return paths;
 }
 
-async function mapLimited(items, callback) {
+export async function mapLimited(items, callback) {
     let cursor = 0;
     const results = new Array(items.length);
     await Promise.all(Array.from({ length: Math.min(WORKERS, items.length) }, async () => {
