@@ -102,6 +102,76 @@ async function checkModelPicker(page, checks, contracts) {
     checks.push('A refresh keeps custom IDs and never silently chooses between multiple models');
 }
 
+async function checkModelRouting(page, checks, contracts) {
+    const submit = (apiType, endpoint, model) => page.evaluate(async settings => {
+        Object.assign(app.settings, settings);
+        await app.pipeline.generateImageWithRetry('landscape', '', null, {imageSize:'4K', aspectRatio:'1:8'});
+        return {request: requests.at(-1), debug: app.settingsModule.getLastRequestSnapshot().metadata};
+    }, {apiType, endpoint, model});
+    const google = 'https://generativelanguage.googleapis.com';
+    const router = 'https://openrouter.ai/api/v1';
+    const proxy = 'https://provider.invalid';
+    for (const [model, size] of [['gemini-3.1-flash-lite-image', '1K'], ['gemini-nano-banana-2.1', '4K']]) {
+        for (const prefix of ['models/', 'google/']) {
+            const result = await submit('gemini', google, prefix + model);
+            assert.equal(result.request.url, google + '/v1beta/models/' + model + ':generateContent');
+            assert.equal(result.debug.model, model);
+            assert.deepEqual(result.request.body.generationConfig.imageConfig, {imageSize:size, aspectRatio:'1:8'});
+            contracts.push({id:prefix + model, ...result});
+        }
+        const result = await submit('openrouter', router, model);
+        assert.equal(result.request.body.model, 'google/' + model);
+        assert.equal(result.debug.model, result.request.body.model);
+        assert.deepEqual(result.request.body.image_config, {image_size:size, aspect_ratio:'1:8'});
+        contracts.push({id:model, ...result});
+    }
+    const alias = await submit('openrouter', proxy, 'nano-banana-2-lite');
+    assert.equal(alias.request.body.model, 'nano-banana-2-lite');
+    assert.equal(alias.request.body.image_config.image_size, '1K');
+    const flux = await submit('openrouter', proxy, 'nano-banana-proxy/flux');
+    assert.equal(flux.request.body.model, 'nano-banana-proxy/flux');
+    assert.deepEqual(flux.request.body.modalities, ['image']);
+    assert.equal(flux.request.body.messages[0].content.filter(p=>p.type==='image_url').length, 4);
+    contracts.push({id:'lite-alias', ...alias}, {id:'proxy-flux', ...flux});
+    checks.push('Native model prefixes follow the endpoint; proxy IDs and unrelated models stay intact');
+}
+
+async function checkOpenAIOverrides(page, checks, contracts) {
+    const flux = 'flux-1-kontext-pro';
+    for (const apiType of ['openai', 'electronhub']) {
+        for (const [model, override, count] of [
+            [flux, 'gpt-image-1', 4],
+            ['gpt-image-1', flux, 1],
+            [flux, 'dall-e-3', 0],
+            ['gpt-image-1', 'unknown-image', 0],
+        ]) {
+            const result = await page.evaluate(async ({apiType, model, override}) => {
+                Object.assign(app.settings, {apiType, model, endpoint:'https://provider.invalid'});
+                await app.pipeline.generateImageWithRetry('landscape', '', null, {model:override});
+                const snapshot = app.settingsModule.getLastRequestSnapshot();
+                return {request:requests.at(-1), saved:app.settings.model, debugModel:snapshot.metadata.model,
+                    debugRefs:snapshot.references.length};
+            }, {apiType, model, override});
+            const {url, body} = result.request;
+            assert.equal(result.saved, model);
+            assert.equal(result.debugModel, override);
+            assert.equal(result.debugRefs, count);
+            if (count) {
+                assert.ok(url.endsWith('/images/edits'));
+                assert.equal(Object.fromEntries(body).model, override);
+                assert.equal(body.filter(([key]) => key === 'image' || key === 'image[]').length, count);
+            } else {
+                assert.ok(url.endsWith('/images/generations'));
+                assert.equal(body.model, override);
+                assert.ok(!('image' in body) && !('images' in body));
+                assert.ok(!body.prompt.includes('char primary'));
+            }
+            contracts.push({id:apiType+'-override', ...result});
+        }
+        checks.push(apiType+': request-only model determines attachments, route and debug snapshot');
+    }
+}
+
 async function checkBananaModels(page, checks, contracts) {
     const picker = page.locator('#iig_model_select');
     const size = page.locator('#iig_image_size');
@@ -270,6 +340,8 @@ async function checkBananaModels(page, checks, contracts) {
         }
         await checkModelPicker(page, checks, contracts);
         await checkBananaModels(page, checks, contracts);
+        await checkModelRouting(page, checks, contracts);
+        await checkOpenAIOverrides(page, checks, contracts);
         assert.deepEqual(errors,[]);
         writeFileSync(path.join(artifacts,'report.json'),JSON.stringify({passed:true,engine,checks,errors,contracts},null,2));
         console.log(JSON.stringify({passed:true,engine,checks,artifacts},null,2));

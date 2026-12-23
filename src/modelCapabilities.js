@@ -4,7 +4,7 @@ export const MAX_GENERATION_REFERENCE_IMAGES = 5;
 const IMAGE_MODEL_KEYWORDS = [
     'dall-e', 'midjourney', 'mj', 'journey', 'stable-diffusion', 'sdxl', 'flux',
     'imagen', 'drawing', 'paint', 'image', 'seedream', 'hidream', 'dreamshaper',
-    'ideogram', 'nano-banana', 'gpt-image', 'wanx', 'qwen',
+    'ideogram', 'gpt-image', 'wanx', 'qwen',
 ];
 
 const VIDEO_MODEL_KEYWORDS = [
@@ -14,12 +14,27 @@ const VIDEO_MODEL_KEYWORDS = [
 ];
 
 const NB3 = 'gemini-nano-banana-3';
-const NB3_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?3(?![a-z0-9.])/i;
+const NB21 = 'gemini-nano-banana-2.1';
+const NB2_LITE = 'gemini-3.1-flash-lite-image';
+const NB3_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?3(?:$|[^a-z0-9.])/i;
+const NB21_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?2[.-]1(?:$|[^a-z0-9.])/i;
+const NB2_LITE_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?2[-_ ]?lite(?:$|[^a-z0-9])/i;
+const NB2_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?2(?:$|[^a-z0-9.])/i;
+const NB_PRO_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?pro(?:$|[^a-z0-9])/i;
+const NB_ANY_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana(?![a-z])/i;
+
+function officialGeminiFamily(id) {
+    if (!id.startsWith('gemini-')) return;
+    return GEMINI_FAMILIES.find(kind => id === kind || id.startsWith(kind + '-') || id.startsWith(kind + ':'));
+}
 
 // Only native servers use canonical IDs. Proxy labels are opaque, including prefixes and suffixes.
 export function nativeImageModel(apiType, model) {
-    if (!/^(?:(?:google|models)\/)?(?:gemini-)?nano[-_ ]?banana[-_ ]?3$/i.test(String(model || '').trim())) return model;
-    return apiType === 'openrouter' ? 'google/' + NB3 : NB3;
+    const id = String(model || '').trim().replace(/^(?:google|models)\//i, '');
+    const alias = /^(?:gemini-)?nano[-_ ]?banana(?:[-_ ]?(?:3|2[.-]1|2(?:[-_ ]?lite)?|pro))?$/i.test(id);
+    if (!alias && !officialGeminiFamily(id)) return model;
+    const name = alias ? classifyGeminiModel(id) : id;
+    return apiType === 'openrouter' ? 'google/' + name : name;
 }
 
 // ----- Model detection helpers -----
@@ -35,43 +50,40 @@ export function isImageModel(modelId) {
     // Exclude vision models
     if (mid.includes('vision') && mid.includes('preview')) return false;
 
-    return NB3_LABEL.test(mid) || IMAGE_MODEL_KEYWORDS.some(kw => mid.includes(kw));
+    return isGeminiModel(mid) || IMAGE_MODEL_KEYWORDS.some(kw => mid.includes(kw));
 }
 
 export function isGeminiModel(modelId) {
-    const mid = String(modelId || '').toLowerCase();
-    // Принимаем как прокси-алиасы (nano-banana*), так и официальные id Google.
-    return mid.includes('nano-banana')
-        || NB3_LABEL.test(mid)
-        || mid.startsWith('gemini-2.5-flash-image')
-        || mid.startsWith('gemini-3-pro-image')
-        || mid.startsWith('gemini-3.1-flash-image');
+    return classifyGeminiModel(modelId) !== 'unknown';
 }
 
 /**
  * Классификация модели Gemini Image.
  *
  * Возвращает одну из:
- *   - `'gemini-nano-banana-3'`
- *   - `'gemini-3.1-flash-image'` (Nano Banana 2 Preview)
- *   - `'gemini-3-pro-image'`     (Nano Banana Pro Preview)
- *   - `'gemini-2.5-flash-image'` (Nano Banana — stable)
+ *   - `'gemini-nano-banana-3'`        (Nano Banana 3)
+ *   - `'gemini-nano-banana-2.1'`      (Nano Banana 2.1)
+ *   - `'gemini-3.1-flash-lite-image'` (Nano Banana 2 Lite)
+ *   - `'gemini-3.1-flash-image'`      (Nano Banana 2)
+ *   - `'gemini-3-pro-image'`          (Nano Banana Pro)
+ *   - `'gemini-2.5-flash-image'`      (Nano Banana — legacy 2.5 Flash Image)
  *   - `'unknown'` — вернётся optimistic default для прокси с кастомными id.
  */
 export function classifyGeminiModel(modelId) {
-    const id = String(modelId || '').toLowerCase().trim();
+    // A proxy namespace may itself contain a model name.
+    const path = String(modelId || '').toLowerCase().trim();
+    const id = path.slice(path.lastIndexOf('/') + 1);
     if (!id) return 'unknown';
+
+    const official = officialGeminiFamily(id);
+    if (official) return official;
     if (NB3_LABEL.test(id)) return NB3;
+    if (NB21_LABEL.test(id)) return NB21;
+    if (NB2_LITE_LABEL.test(id)) return NB2_LITE;
 
-    // Официальные id — проверяем точные префиксы.
-    if (id.startsWith('gemini-3.1-flash-image')) return 'gemini-3.1-flash-image';
-    if (id.startsWith('gemini-3-pro-image')) return 'gemini-3-pro-image';
-    if (id.startsWith('gemini-2.5-flash-image')) return 'gemini-2.5-flash-image';
-
-    // Прокси-алиасы. Проверяем по убыванию специфичности.
-    if (id.includes('nano-banana-2') || id.includes('nano banana 2')) return 'gemini-3.1-flash-image';
-    if (id.includes('nano-banana-pro') || id.includes('nano banana pro')) return 'gemini-3-pro-image';
-    if (id.includes('nano-banana')) return 'gemini-2.5-flash-image';
+    if (NB2_LABEL.test(id)) return 'gemini-3.1-flash-image';
+    if (NB_PRO_LABEL.test(id)) return 'gemini-3-pro-image';
+    if (NB_ANY_LABEL.test(id)) return 'gemini-2.5-flash-image';
 
     return 'unknown';
 }
@@ -92,6 +104,16 @@ const GEMINI_CAPS = Object.freeze({
     [NB3]: {
         maxReferences: 14,
         imageSizes: [...STANDARD_SIZES, '8K'],
+        aspectRatios: EXTENDED_ASPECTS,
+    },
+    [NB21]: {
+        maxReferences: 14,
+        imageSizes: STANDARD_SIZES,
+        aspectRatios: EXTENDED_ASPECTS,
+    },
+    [NB2_LITE]: {
+        maxReferences: 14,
+        imageSizes: ['1K'],
         aspectRatios: EXTENDED_ASPECTS,
     },
     'gemini-3.1-flash-image': {
@@ -116,6 +138,8 @@ const GEMINI_CAPS = Object.freeze({
     },
 });
 
+const GEMINI_FAMILIES = Object.keys(GEMINI_CAPS).filter(kind => kind.startsWith('gemini-'));
+
 export function getGeminiCapabilities(modelId) {
     return GEMINI_CAPS[classifyGeminiModel(modelId)] || GEMINI_CAPS.unknown;
 }
@@ -123,10 +147,12 @@ export function getGeminiCapabilities(modelId) {
 // ----- OpenRouter capabilities -----
 
 /**
- * Классификация OpenRouter image-модели по префиксу провайдера.
+ * Классификация OpenRouter image-модели по префиксу провайдера или известному Gemini/Nano Banana id.
  *
  * Возвращает одну из:
  *   - `'gemini-nano-banana-3'`
+ *   - `'gemini-nano-banana-2.1'`
+ *   - `'gemini-3.1-flash-lite-image'`
  *   - `'gemini-3.1-flash-image'`
  *   - `'gemini-3-pro-image'`
  *   - `'gemini-2.5-flash-image'`
@@ -137,14 +163,9 @@ export function getGeminiCapabilities(modelId) {
 export function classifyOpenRouterModel(modelId) {
     const id = String(modelId || '').toLowerCase().trim();
     if (!id) return 'unknown';
-    if (NB3_LABEL.test(id)) return NB3;
 
-    // Gemini через OpenRouter: префикс `google/`.
-    if (id.startsWith('google/')) {
-        const stripped = id.slice('google/'.length);
-        const geminiKind = classifyGeminiModel(stripped);
-        if (geminiKind !== 'unknown') return geminiKind;
-    }
+    const geminiKind = classifyGeminiModel(id);
+    if (geminiKind !== 'unknown') return geminiKind;
 
     if (id.startsWith('black-forest-labs/')) return 'flux';
     if (id.startsWith('sourceful/')) return 'sourceful';

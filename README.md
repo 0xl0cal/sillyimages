@@ -36,7 +36,7 @@ LLM видит тот же формат, но понимает: есть реа�
 | `style` | Стиль генерации (опционально) | `"anime"`, `"realistic"` |
 | `prompt` | Описание картинки | `"девушка с красными волосами"` |
 | `aspect_ratio` | Соотношение сторон | `"16:9"`, `"9:16"`, `"1:1"` |
-| `image_size` | Разрешение (xAI / Gemini / OpenRouter Gemini) | `"1K"`, `"2K"`, `"4K"` |
+| `image_size` | Разрешение (xAI / Gemini / OpenRouter Gemini) | `"1K"`, `"2K"`, `"4K"` в зависимости от модели. `"8K"` только для Nano Banana 3 через Gemini. |
 | `quality` | Качество (xAI / OpenAI / Electron Hub) | `"low"`, `"medium"`, `"high"`, `"hd"` |
 
 ## Настройки
@@ -135,7 +135,10 @@ LLM видит тот же формат, но понимает: есть реа�
 | OpenAI / Electron Hub flux-1-kontext-* | 1 |
 | Gemini 2.5 Flash Image (Nano Banana) | 3 |
 | Gemini 3 Pro Image (Nano Banana Pro) | 11 |
+| Gemini 3.1 Flash-Lite Image (Nano Banana 2 Lite) | 14 |
 | Gemini 3.1 Flash Image (Nano Banana 2) | 14 |
+| Gemini Nano Banana 2.1 | 14 |
+| Gemini Nano Banana 3 | 14 |
 | OpenRouter (Gemini через OR) | = GEMINI-модель |
 
 ### Импорт / экспорт лорбуков
@@ -212,15 +215,15 @@ tavern (tavern) — cozy wooden inn
 
 - Endpoint: `https://generativelanguage.googleapis.com` (или прокси с тем же форматом).
 - `POST /v1beta/models/{model}:generateContent` — inlineData части для референсов + текст.
-- Модели: `gemini-2.5-flash-image`, `gemini-3-pro-image-preview`, `gemini-3.1-flash-image-preview`. Поддерживаются проксирующие алиасы `nano-banana`, `nano-banana-pro`, `nano-banana-2`.
-- `image_size` не отправляется для 2.5 Flash (модель параметр не знает).
+- Модели: `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-2.5-flash-image` (и `-preview` варианты). Поддерживаются проксирующие алиасы `nano-banana-3`, `nano-banana-2.1`, `nano-banana-2`, `nano-banana-2-lite`, `nano-banana-pro`, `nano-banana`.
+- Nano Banana 2 Lite поддерживает только `1K`, Nano Banana 2.1 и Pro: `1K`, `2K`, `4K`. Nano Banana 2 также поддерживает `512`, а Nano Banana 3 через Gemini добавляет `8K`. Gemini 2.5 Flash Image выбирает разрешение автоматически.
 
 ### OpenRouter
 
 - Endpoint: `https://openrouter.ai/api/v1` (дефолт).
 - `POST /chat/completions` с `modalities: ["image", "text"]` (Gemini-модели) или `["image"]` (flux, sourceful).
 - Референсы — в `messages[0].content` как `{type:"image_url", image_url:{url: dataURL}}`.
-- `image_config: { aspect_ratio, image_size }` (snake_case).
+- `image_config: { aspect_ratio, image_size }` (snake_case). Для Nano Banana 3 доступны `1K`, `2K` и `4K`.
 - Список моделей: `GET /models?input_modalities=image,text&output_modalities=image`.
 
 ### Electron Hub
