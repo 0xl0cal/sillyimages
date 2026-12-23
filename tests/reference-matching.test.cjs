@@ -392,3 +392,167 @@ test('a name absent from the prompt causes no reference fetch or attachment', as
     assert.equal(body.reference_objects, undefined);
     assert.equal(body.prompt, 'An empty bedroom');
 });
+
+test('Gemini and OpenRouter classify Nano Banana 3 and sibling Gemini image models accurately', async () => {
+    const { settings, providers } = await loadExtension();
+
+    const cases = [
+        // Nano Banana 3 (official IDs + proxy aliases)
+        ['gemini-nano-banana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], true],
+        ['models/gemini-nano-banana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], true],
+        ['google/gemini-nano-banana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], true],
+        ['google/gemini-nano-banana-3-20261208', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], true],
+        ['nano-banana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], true],
+        ['google/nano-banana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], true],
+        ['Nano Banana 3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], true],
+        ['nanobanana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], true],
+        ['nanobanana3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], true],
+        ['nano-banana-4', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], true],
+
+        // Nano Banana 2.1
+        ['gemini-nano-banana-2.1', 'gemini-nano-banana-2.1', 14, ['1K', '2K', '4K'], true],
+        ['google/gemini-nano-banana-2.1', 'gemini-nano-banana-2.1', 14, ['1K', '2K', '4K'], true],
+        ['nano-banana-2.1', 'gemini-nano-banana-2.1', 14, ['1K', '2K', '4K'], true],
+        ['Nano Banana 2.1', 'gemini-nano-banana-2.1', 14, ['1K', '2K', '4K'], true],
+
+        // Nano Banana 2 Lite (Gemini 3.1 Flash-Lite Image)
+        ['gemini-3.1-flash-lite-image', 'gemini-3.1-flash-lite-image', 14, ['1K'], true],
+        ['nano-banana-2-lite', 'gemini-3.1-flash-lite-image', 14, ['1K'], true],
+        ['Nano Banana 2 Lite', 'gemini-3.1-flash-lite-image', 14, ['1K'], true],
+
+        // Nano Banana 2 (Gemini 3.1 Flash Image)
+        ['gemini-3.1-flash-image', 'gemini-3.1-flash-image', 14, ['512', '1K', '2K', '4K'], true],
+        ['gemini-3.1-flash-image-preview', 'gemini-3.1-flash-image', 14, ['512', '1K', '2K', '4K'], true],
+        ['nano-banana-2', 'gemini-3.1-flash-image', 14, ['512', '1K', '2K', '4K'], true],
+
+        // Nano Banana Pro (Gemini 3 Pro Image)
+        ['gemini-3-pro-image', 'gemini-3-pro-image', 14, ['1K', '2K', '4K'], true],
+        ['gemini-3-pro-image-preview', 'gemini-3-pro-image', 14, ['1K', '2K', '4K'], true],
+        ['nano-banana-pro', 'gemini-3-pro-image', 14, ['1K', '2K', '4K'], true],
+
+        // Legacy Nano Banana (Gemini 2.5 Flash Image)
+        ['gemini-2.5-flash-image', 'gemini-2.5-flash-image', 3, null, false],
+        ['nano-banana', 'gemini-2.5-flash-image', 3, null, false],
+    ];
+
+    for (const [modelId, expectedKind, expectedMaxRefs, expectedSizes, hasExtendedRatios] of cases) {
+        assert.equal(providers.classifyGeminiModel(modelId), expectedKind, `classifyGeminiModel(${modelId})`);
+        assert.equal(providers.isGeminiModel(modelId), true, `isGeminiModel(${modelId})`);
+
+        const caps = providers.getGeminiCapabilities(modelId);
+        assert.equal(caps.maxReferences, expectedMaxRefs, `maxReferences(${modelId})`);
+        assert.deepEqual(
+            caps.imageSizes ? Array.from(caps.imageSizes) : caps.imageSizes,
+            expectedSizes,
+            `imageSizes(${modelId})`,
+        );
+        assert.equal(caps.aspectRatios.includes('1:4'), hasExtendedRatios, `1:4 ratio(${modelId})`);
+        assert.equal(caps.aspectRatios.includes('8:1'), hasExtendedRatios, `8:1 ratio(${modelId})`);
+
+        settings.apiType = 'gemini';
+        settings.model = modelId;
+        assert.equal(providers.getActiveProviderMaxReferences(settings), expectedMaxRefs);
+
+        settings.apiType = 'openrouter';
+        settings.model = modelId.includes('/') ? modelId : `google/${modelId}`;
+        assert.equal(providers.classifyOpenRouterModel(settings.model), expectedKind, `classifyOpenRouterModel(${settings.model})`);
+        assert.equal(providers.getActiveProviderMaxReferences(settings), expectedMaxRefs);
+    }
+});
+
+test('Nano Banana 3 collects and sends up to 14 references, 8K imageSize, 1:4 ratio, and skips thought images', async () => {
+    const { settings, parser, providers, requests } = await loadExtension({
+        respond: (url, init) => {
+            if (init.method === 'POST' && String(url).includes(':generateContent')) {
+                return Response.json({
+                    candidates: [{
+                        content: {
+                            parts: [
+                                { thought: true, inlineData: { mimeType: 'image/png', data: 'THOUGHT==' } },
+                                { text: 'Final render' },
+                                { inlineData: { mimeType: 'image/png', data: 'FINAL==' } },
+                            ],
+                        },
+                    }],
+                });
+            }
+            if (init.method === 'POST' && String(url).includes('/chat/completions')) {
+                return Response.json({
+                    choices: [{
+                        message: {
+                            images: [{ image_url: { url: 'data:image/png;base64,ORFINAL==' } }],
+                        },
+                    }],
+                });
+            }
+            return new Response(new Uint8Array([1]), { headers: { 'Content-Type': 'image/png' } });
+        },
+    });
+
+    const sixteenRefs = Array.from({ length: 16 }, (_, idx) => ({
+        id: `r${idx + 1}`,
+        name: `Ref${idx + 1}`,
+        description: `item ${idx + 1}`,
+        imagePath: `/ref-${idx + 1}.png`,
+        matchMode: 'always',
+        enabled: true,
+    }));
+    setReferences(settings, sixteenRefs);
+
+    Object.assign(settings, {
+        apiType: 'gemini',
+        endpoint: 'https://generativelanguage.googleapis.com',
+        apiKey: 'gem-key',
+        model: 'nano-banana-3',
+        sendCharAvatar: false,
+        sendUserAvatar: false,
+        imageContextEnabled: false,
+        aspectRatio: '1:4',
+        imageSize: '8K',
+    });
+
+    const gemini = new providers.GeminiProvider();
+    const matched = parser.getMatchedAdditionalReferences('group scene');
+    assert.equal(matched.length, 16);
+
+    const collected = await gemini.collectReferences({ matchedAdditionalRefs: matched });
+    assert.equal(collected.length, 14);
+
+    const resultDataUrl = await gemini.generate({
+        prompt: 'group scene',
+        references: collected,
+        options: { matchedAdditionalRefs: matched },
+    });
+    assert.equal(resultDataUrl, 'data:image/png;base64,FINAL==');
+
+    const geminiPost = requests.find((r) => r.method === 'POST' && String(r.url).includes(':generateContent'));
+    const geminiBody = JSON.parse(geminiPost.body);
+    const inlineParts = geminiBody.contents[0].parts.filter((p) => p.inlineData);
+    assert.equal(inlineParts.length, 14);
+    assert.deepEqual(geminiBody.generationConfig.imageConfig, { aspectRatio: '1:4', imageSize: '8K' });
+
+    // OpenRouter with google/nano-banana-3 should also forward all 14 refs, modalities=['image','text'], and 8K size
+    Object.assign(settings, {
+        apiType: 'openrouter',
+        endpoint: 'https://openrouter.ai/api/v1',
+        apiKey: 'or-key',
+        model: 'google/nano-banana-3',
+    });
+    const openrouter = new providers.OpenRouterProvider();
+    const orCollected = await openrouter.collectReferences({ matchedAdditionalRefs: matched });
+    assert.equal(orCollected.length, 14);
+
+    const orResult = await openrouter.generate({
+        prompt: 'group scene',
+        references: orCollected,
+        options: { matchedAdditionalRefs: matched },
+    });
+    assert.equal(orResult, 'data:image/png;base64,ORFINAL==');
+
+    const orPost = requests.find((r) => r.method === 'POST' && String(r.url).includes('/chat/completions'));
+    const orBody = JSON.parse(orPost.body);
+    const orImageParts = orBody.messages[0].content.filter((p) => p.type === 'image_url');
+    assert.equal(orImageParts.length, 14);
+    assert.deepEqual(JSON.parse(JSON.stringify(orBody.modalities)), ['image', 'text']);
+    assert.deepEqual(JSON.parse(JSON.stringify(orBody.image_config)), { aspect_ratio: '1:4', image_size: '8K' });
+});

@@ -412,6 +412,10 @@ function buildApiSettingsSectionHtml(settings = getSettings()) {
                         <option value="9:16" ${settings.aspectRatio === '9:16' ? 'selected' : ''}>${t`9:16 (Vertical)`}</option>
                         <option value="16:9" ${settings.aspectRatio === '16:9' ? 'selected' : ''}>${t`16:9 (Wide)`}</option>
                         <option value="21:9" ${settings.aspectRatio === '21:9' ? 'selected' : ''}>${t`21:9 (Ultra-wide)`}</option>
+                        <option value="1:4" ${settings.aspectRatio === '1:4' ? 'selected' : ''}>1:4</option>
+                        <option value="4:1" ${settings.aspectRatio === '4:1' ? 'selected' : ''}>4:1</option>
+                        <option value="1:8" ${settings.aspectRatio === '1:8' ? 'selected' : ''}>1:8</option>
+                        <option value="8:1" ${settings.aspectRatio === '8:1' ? 'selected' : ''}>8:1</option>
                     </select>
                     <div></div>
                 </div>
@@ -421,6 +425,7 @@ function buildApiSettingsSectionHtml(settings = getSettings()) {
                         <option value="1K" ${settings.imageSize === '1K' ? 'selected' : ''}>${t`1K (default)`}</option>
                         <option value="2K" ${settings.imageSize === '2K' ? 'selected' : ''}>2K</option>
                         <option value="4K" ${settings.imageSize === '4K' ? 'selected' : ''}>4K</option>
+                        <option value="8K" ${settings.imageSize === '8K' ? 'selected' : ''}>8K</option>
                     </select>
                     <div></div>
                 </div>

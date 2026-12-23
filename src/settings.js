@@ -585,7 +585,7 @@ export function removeConnectionProfile(profileId, settings = getSettings()) {
 export const IMAGE_MODEL_KEYWORDS = [
     'dall-e', 'midjourney', 'mj', 'journey', 'stable-diffusion', 'sdxl', 'flux',
     'imagen', 'drawing', 'paint', 'image', 'seedream', 'hidream', 'dreamshaper',
-    'ideogram', 'nano-banana', 'gpt-image', 'wanx', 'qwen',
+    'ideogram', 'nano-banana', 'nanobanana', 'gpt-image', 'wanx', 'qwen',
 ];
 
 export const VIDEO_MODEL_KEYWORDS = [

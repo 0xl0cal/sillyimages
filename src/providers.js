@@ -196,37 +196,58 @@ export function isImageModel(modelId) {
     return false;
 }
 
+const GEMINI_EXTENDED_ASPECT_RATIOS = Object.freeze([
+    '1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9', '1:4', '4:1', '1:8', '8:1',
+]);
+
+const GEMINI_STANDARD_ASPECT_RATIOS = Object.freeze([
+    '1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9',
+]);
+
 export function isGeminiModel(modelId) {
-    const mid = String(modelId || '').toLowerCase();
-    // Принимаем как прокси-алиасы (nano-banana*), так и официальные id Google.
-    return mid.includes('nano-banana')
-        || mid.startsWith('gemini-2.5-flash-image')
-        || mid.startsWith('gemini-3-pro-image')
-        || mid.startsWith('gemini-3.1-flash-image');
+    return classifyGeminiModel(modelId) !== 'unknown';
 }
 
 /**
  * Классификация модели Gemini Image.
  *
  * Возвращает одну из:
- *   - `'gemini-3.1-flash-image'` (Nano Banana 2 Preview)
- *   - `'gemini-3-pro-image'`     (Nano Banana Pro Preview)
- *   - `'gemini-2.5-flash-image'` (Nano Banana — stable)
+ *   - `'gemini-nano-banana-3'`      (Nano Banana 3)
+ *   - `'gemini-nano-banana-2.1'`    (Nano Banana 2.1)
+ *   - `'gemini-3.1-flash-lite-image'` (Nano Banana 2 Lite)
+ *   - `'gemini-3.1-flash-image'`    (Nano Banana 2)
+ *   - `'gemini-3-pro-image'`        (Nano Banana Pro)
+ *   - `'gemini-2.5-flash-image'`    (Nano Banana — legacy 2.5 Flash Image)
  *   - `'unknown'` — вернётся optimistic default для прокси с кастомными id.
  */
 export function classifyGeminiModel(modelId) {
-    const id = String(modelId || '').toLowerCase().trim();
+    let id = String(modelId || '').toLowerCase().trim();
     if (!id) return 'unknown';
 
-    // Официальные id — проверяем точные префиксы.
-    if (id.startsWith('gemini-3.1-flash-image')) return 'gemini-3.1-flash-image';
-    if (id.startsWith('gemini-3-pro-image')) return 'gemini-3-pro-image';
-    if (id.startsWith('gemini-2.5-flash-image')) return 'gemini-2.5-flash-image';
+    // Снимаем типичные префиксы провайдеров / нативного API (`models/`, `google/`).
+    id = id.replace(/^models\//, '');
+    const slashIdx = id.lastIndexOf('/');
+    const bareId = slashIdx >= 0 ? id.slice(slashIdx + 1) : id;
 
-    // Прокси-алиасы. Проверяем по убыванию специфичности.
-    if (id.includes('nano-banana-2') || id.includes('nano banana 2')) return 'gemini-3.1-flash-image';
-    if (id.includes('nano-banana-pro') || id.includes('nano banana pro')) return 'gemini-3-pro-image';
-    if (id.includes('nano-banana')) return 'gemini-2.5-flash-image';
+    // Официальные id Google — проверяем точные префиксы от более специфичных к общим.
+    if (bareId.startsWith('gemini-nano-banana-3')) return 'gemini-nano-banana-3';
+    if (bareId.startsWith('gemini-nano-banana-2.1') || bareId.startsWith('gemini-nano-banana-2-1')) return 'gemini-nano-banana-2.1';
+    if (bareId.startsWith('gemini-3.1-flash-lite-image')) return 'gemini-3.1-flash-lite-image';
+    if (bareId.startsWith('gemini-3.1-flash-image')) return 'gemini-3.1-flash-image';
+    if (bareId.startsWith('gemini-3-pro-image')) return 'gemini-3-pro-image';
+    if (bareId.startsWith('gemini-2.5-flash-image')) return 'gemini-2.5-flash-image';
+
+    // Прокси-алиасы (nano-banana-*, nano banana *, nanobanana*).
+    // Нормализуем разделители, чтобы единообразно ловить дефисы, пробелы и слитное написание.
+    const compact = id.replace(/[\s_]+/g, '-');
+    if (/nano-?banana-?3(?:\b|[-.])/.test(compact)) return 'gemini-nano-banana-3';
+    if (/nano-?banana-?2[.-]1\b/.test(compact)) return 'gemini-nano-banana-2.1';
+    if (/nano-?banana-?2-?lite\b/.test(compact)) return 'gemini-3.1-flash-lite-image';
+    if (/nano-?banana-?2(?:\b|-)/.test(compact)) return 'gemini-3.1-flash-image';
+    if (/nano-?banana-?pro\b/.test(compact)) return 'gemini-3-pro-image';
+    // Будущие номерные версии `nano-banana-<N>` (N >= 3) не должны откатываться на legacy 2.5 Flash (3 рефа).
+    if (/nano-?banana-?(?:[3-9]|\d{2,})(?:\b|[-.])/.test(compact)) return 'gemini-nano-banana-3';
+    if (/nano-?banana/.test(compact)) return 'gemini-2.5-flash-image';
 
     return 'unknown';
 }
@@ -234,34 +255,53 @@ export function classifyGeminiModel(modelId) {
 /**
  * Capabilities каждой Gemini-модели по официальным докам Google.
  *
- * - `maxReferences` — общее число входных картинок, которое модель обрабатывает
- *   с высокой точностью (3 / 11 / 14).
+ * - `maxReferences` — общее число входных картинок на запрос (14 у актуальной
+ *   линейки Gemini 3 / 3.1 / Nano Banana 2.x–3, 3 у legacy 2.5 Flash).
  * - `imageSizes` — whitelist значений для поля `imageConfig.imageSize`; для
  *   2.5 Flash Google игнорирует/не поддерживает параметр → `null`.
  * - `aspectRatios` — whitelist значений `imageConfig.aspectRatio`.
  */
 const GEMINI_CAPS = Object.freeze({
+    'gemini-nano-banana-3': {
+        maxReferences: 14,
+        imageSizes: ['1K', '2K', '4K', '8K'],
+        aspectRatios: GEMINI_EXTENDED_ASPECT_RATIOS,
+    },
+    'gemini-nano-banana-2.1': {
+        maxReferences: 14,
+        imageSizes: ['1K', '2K', '4K'],
+        aspectRatios: GEMINI_EXTENDED_ASPECT_RATIOS,
+    },
+    'gemini-3.1-flash-lite-image': {
+        maxReferences: 14,
+        imageSizes: ['1K'],
+        aspectRatios: GEMINI_EXTENDED_ASPECT_RATIOS,
+    },
     'gemini-3.1-flash-image': {
         maxReferences: 14,
         imageSizes: ['512', '1K', '2K', '4K'],
-        aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9', '1:4', '4:1', '1:8', '8:1'],
+        aspectRatios: GEMINI_EXTENDED_ASPECT_RATIOS,
     },
     'gemini-3-pro-image': {
-        maxReferences: 11,
+        maxReferences: 14,
         imageSizes: ['1K', '2K', '4K'],
-        aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
+        aspectRatios: GEMINI_EXTENDED_ASPECT_RATIOS,
     },
     'gemini-2.5-flash-image': {
         maxReferences: 3,
         imageSizes: null, // модель не принимает imageSize, не отправляем
-        aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
+        aspectRatios: GEMINI_STANDARD_ASPECT_RATIOS,
     },
     'unknown': {
         maxReferences: MAX_GENERATION_REFERENCE_IMAGES,
         imageSizes: ['1K', '2K', '4K'],
-        aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
+        aspectRatios: GEMINI_STANDARD_ASPECT_RATIOS,
     },
 });
+
+function isKnownGeminiKind(kind) {
+    return kind !== 'unknown' && Object.hasOwn(GEMINI_CAPS, kind);
+}
 
 export function getGeminiCapabilities(modelId) {
     return GEMINI_CAPS[classifyGeminiModel(modelId)] || GEMINI_CAPS.unknown;
@@ -270,12 +310,10 @@ export function getGeminiCapabilities(modelId) {
 // ----- OpenRouter capabilities -----
 
 /**
- * Классификация OpenRouter image-модели по префиксу провайдера.
+ * Классификация OpenRouter image-модели по префиксу провайдера или известному Gemini/Nano Banana id.
  *
  * Возвращает одну из:
- *   - `'gemini-3.1-flash-image'`
- *   - `'gemini-3-pro-image'`
- *   - `'gemini-2.5-flash-image'`
+ *   - ключ из `GEMINI_CAPS` (`'gemini-nano-banana-3'`, `'gemini-3.1-flash-image'`, ...)
  *   - `'flux'`     — black-forest-labs/flux.*
  *   - `'sourceful'`
  *   - `'unknown'`
@@ -284,12 +322,9 @@ export function classifyOpenRouterModel(modelId) {
     const id = String(modelId || '').toLowerCase().trim();
     if (!id) return 'unknown';
 
-    // Gemini через OpenRouter: префикс `google/`.
-    if (id.startsWith('google/')) {
-        const stripped = id.slice('google/'.length);
-        const geminiKind = classifyGeminiModel(stripped);
-        if (geminiKind !== 'unknown') return geminiKind;
-    }
+    // Gemini / Nano Banana через OpenRouter (`google/...`) или совместимые прокси без префикса.
+    const geminiKind = classifyGeminiModel(id);
+    if (isKnownGeminiKind(geminiKind)) return geminiKind;
 
     if (id.startsWith('black-forest-labs/')) return 'flux';
     if (id.startsWith('sourceful/')) return 'sourceful';
@@ -297,20 +332,15 @@ export function classifyOpenRouterModel(modelId) {
 }
 
 function isGeminiOpenRouterModel(modelId) {
-    const kind = classifyOpenRouterModel(modelId);
-    return kind === 'gemini-3.1-flash-image'
-        || kind === 'gemini-3-pro-image'
-        || kind === 'gemini-2.5-flash-image';
+    return isKnownGeminiKind(classifyOpenRouterModel(modelId));
 }
 
 /**
  * Общий whitelist aspect ratios для generic OpenRouter моделей (flux и др.)
  * Документация OpenRouter: эти пресеты маппятся в конкретные размеры на
- * их стороне. 1:4/4:1/1:8/8:1 поддерживает только gemini-3.1-flash-image.
+ * их стороне. Экстремальные 1:4/4:1/1:8/8:1 поддерживают актуальные модели Gemini / Nano Banana.
  */
-const OPENROUTER_GENERIC_ASPECTS = Object.freeze(
-    ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
-);
+const OPENROUTER_GENERIC_ASPECTS = GEMINI_STANDARD_ASPECT_RATIOS;
 
 /**
  * Capabilities OpenRouter-модели. Для gemini-* делегируется в GEMINI_CAPS,
@@ -318,7 +348,7 @@ const OPENROUTER_GENERIC_ASPECTS = Object.freeze(
  */
 export function getOpenRouterCapabilities(modelId) {
     const kind = classifyOpenRouterModel(modelId);
-    if (kind === 'gemini-3.1-flash-image' || kind === 'gemini-3-pro-image' || kind === 'gemini-2.5-flash-image') {
+    if (isKnownGeminiKind(kind)) {
         return GEMINI_CAPS[kind];
     }
     // flux / sourceful / unknown — aspect_ratio допустим, image_size не передаём.
@@ -736,8 +766,9 @@ export class OpenAIProvider extends Provider {
         return isGptImageFamily(kind) || kind === 'flux-kontext';
     }
 
-    async collectReferences({ prompt: _prompt, messageId, matchedAdditionalRefs = [] }) {
-        const modelKind = classifyOpenAIModel(getSettings().model);
+    async collectReferences({ prompt: _prompt, messageId, matchedAdditionalRefs = [], providerOptions = {} }) {
+        const settings = getSettings();
+        const modelKind = classifyOpenAIModel(providerOptions.model || settings.model);
         // Flux Kontext принимает только 1 reference; gpt-image-* — до MAX.
         const maxRefs = getOpenAIModelMaxReferences(modelKind) || MAX_GENERATION_REFERENCE_IMAGES;
         return collectImageEditReferences({ messageId, matchedAdditionalRefs }, maxRefs, 'base64');
@@ -757,7 +788,8 @@ export class OpenAIProvider extends Provider {
             }
         }
 
-        const modelKind = classifyOpenAIModel(settings.model);
+        const model = options.model || settings.model;
+        const modelKind = classifyOpenAIModel(model);
         const requestedSize = options.aspectRatio
             ? (aspectRatioToSize(options.aspectRatio, modelKind) || settings.size)
             : settings.size;
@@ -765,7 +797,7 @@ export class OpenAIProvider extends Provider {
 
         iigLog(
             'INFO',
-            `OpenAI generate: model=${settings.model} kind=${modelKind} refs=${references.length} size=${requestedSize} quality=${quality} raw=${!!settings.rawEndpoint}`
+            `OpenAI generate: model=${model} kind=${modelKind} refs=${references.length} size=${requestedSize} quality=${quality} raw=${!!settings.rawEndpoint}`
         );
 
         const signal = options.signal || null;
@@ -778,7 +810,7 @@ export class OpenAIProvider extends Provider {
             return await this._generateWithEdits({
                 url: buildGenerationUrl(settings, '/v1/images/edits'),
                 apiKey: settings.apiKey,
-                model: settings.model,
+                model,
                 modelKind,
                 prompt: fullPrompt,
                 size: requestedSize,
@@ -791,7 +823,7 @@ export class OpenAIProvider extends Provider {
         return await this._generateWithGenerations({
             url: buildGenerationUrl(settings, '/v1/images/generations'),
             apiKey: settings.apiKey,
-            model: settings.model,
+            model,
             modelKind,
             prompt: fullPrompt,
             size: requestedSize,
@@ -1047,9 +1079,9 @@ export class GeminiProvider extends Provider {
     get id() { return 'gemini'; }
     get displayName() { return 'Gemini / nano-banana'; }
 
-    async collectReferences({ prompt: _prompt, messageId, matchedAdditionalRefs = [] }) {
+    async collectReferences({ prompt: _prompt, messageId, matchedAdditionalRefs = [], providerOptions = {} }) {
         const settings = getSettings();
-        const caps = getGeminiCapabilities(settings.model);
+        const caps = getGeminiCapabilities(providerOptions.model || settings.model);
         const maxRefs = caps.maxReferences;
         const refs = [];
 
@@ -1083,7 +1115,7 @@ export class GeminiProvider extends Provider {
 
     async generate({ prompt, style, references = [], options = {} }) {
         const settings = getSettings();
-        const model = settings.model;
+        const model = options.model || settings.model;
         const caps = getGeminiCapabilities(model);
         const url = buildGenerationUrl(settings, `/v1beta/models/${model}:generateContent`);
 
@@ -1201,14 +1233,24 @@ export class GeminiProvider extends Provider {
 
         const responseParts = candidates[0].content?.parts || [];
 
+        let fallbackImagePart = null;
         for (const part of responseParts) {
             // Check both camelCase and snake_case variants
-            if (part.inlineData) {
-                return `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`;
+            const inline = part.inlineData
+                ? { mimeType: part.inlineData.mimeType, data: part.inlineData.data }
+                : part.inline_data
+                ? { mimeType: part.inline_data.mime_type, data: part.inline_data.data }
+                : null;
+            if (!inline?.data) continue;
+            // Модели с Thinking могут присылать промежуточные thought-картинки (`thought: true`) перед финальной.
+            if (part.thought === true) {
+                fallbackImagePart = inline;
+                continue;
             }
-            if (part.inline_data) {
-                return `data:${part.inline_data.mime_type};base64,${part.inline_data.data}`;
-            }
+            return `data:${inline.mimeType};base64,${inline.data}`;
+        }
+        if (fallbackImagePart) {
+            return `data:${fallbackImagePart.mimeType};base64,${fallbackImagePart.data}`;
         }
 
         iigLog('ERROR', 'Gemini no-image response body:', result);
@@ -1325,9 +1367,9 @@ export class OpenRouterProvider extends Provider {
         return errors;
     }
 
-    async collectReferences({ prompt: _prompt, messageId, matchedAdditionalRefs = [] }) {
+    async collectReferences({ prompt: _prompt, messageId, matchedAdditionalRefs = [], providerOptions = {} }) {
         const settings = getSettings();
-        const caps = getOpenRouterCapabilities(settings.model);
+        const caps = getOpenRouterCapabilities(providerOptions.model || settings.model);
         const maxRefs = caps.maxReferences;
         const refs = [];
 
@@ -1363,7 +1405,7 @@ export class OpenRouterProvider extends Provider {
         const settings = getSettings();
         const url = buildGenerationUrl(settings, '/chat/completions');
 
-        const model = settings.model;
+        const model = options.model || settings.model;
         const caps = getOpenRouterCapabilities(model);
         const isGeminiOR = isGeminiOpenRouterModel(model);
 
@@ -1446,7 +1488,9 @@ export class OpenRouterProvider extends Provider {
         // сервисы часто не разрешают X-Title в CORS — добавим только если
         // endpoint реально на openrouter.ai.
         if (isOpenRouterAiHost(url)) {
-            headers['HTTP-Referer'] = window.location.origin;
+            if (typeof window !== 'undefined' && window.location?.origin) {
+                headers['HTTP-Referer'] = window.location.origin;
+            }
             headers['X-Title'] = 'SillyTavern Inline Image Generation';
         }
 
