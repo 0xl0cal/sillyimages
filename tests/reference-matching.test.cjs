@@ -457,6 +457,7 @@ test('Gemini and OpenRouter classify Nano Banana 3, 2.1, 2-Lite and sibling Gemi
         assert.equal(providers.getActiveProviderMaxReferences(settings), expectedMaxRefs);
 
         settings.apiType = 'openrouter';
+        assert.equal(providers.classifyOpenRouterModel(modelId), expectedKind, `unprefixed OpenRouter alias: ${modelId}`);
         settings.model = modelId.includes('/') ? modelId : `google/${modelId}`;
         assert.equal(providers.classifyOpenRouterModel(settings.model), expectedKind, `classifyOpenRouterModel(${settings.model})`);
         const orCaps = providers.getOpenRouterCapabilities(settings.model);
@@ -467,4 +468,13 @@ test('Gemini and OpenRouter classify Nano Banana 3, 2.1, 2-Lite and sibling Gemi
         );
         assert.equal(providers.getActiveProviderMaxReferences(settings), expectedMaxRefs);
     }
+
+    for (const id of ['gemini-nano-banana-30', 'google/gemini-nano-banana-3.1', 'models/gemini-nano-banana-2.10', 'nano-banana-2.1.5']) {
+        for (const classify of [providers.classifyGeminiModel, providers.classifyOpenRouterModel]) {
+            assert.notEqual(classify(id), 'gemini-nano-banana-3', id);
+            assert.notEqual(classify(id), 'gemini-nano-banana-2.1', id);
+        }
+    }
+    assert.equal(providers.isImageModel('nano-banana-proxy/chat'), false);
+    assert.equal(providers.classifyOpenRouterModel('nano-banana-2.1/flux'), 'unknown');
 });

@@ -102,6 +102,40 @@ async function checkModelPicker(page, checks, contracts) {
     checks.push('A refresh keeps custom IDs and never silently chooses between multiple models');
 }
 
+async function checkModelRouting(page, checks, contracts) {
+    const submit = (apiType, endpoint, model) => page.evaluate(async settings => {
+        Object.assign(app.settings, settings);
+        await app.pipeline.generateImageWithRetry('landscape', '', null, {imageSize:'4K', aspectRatio:'1:8'});
+        return {request: requests.at(-1), debug: app.settingsModule.getLastRequestSnapshot().metadata};
+    }, {apiType, endpoint, model});
+    const google = 'https://generativelanguage.googleapis.com';
+    const router = 'https://openrouter.ai/api/v1';
+    const proxy = 'https://provider.invalid';
+    for (const [model, size] of [['gemini-3.1-flash-lite-image', '1K'], ['gemini-nano-banana-2.1', '4K']]) {
+        for (const prefix of ['models/', 'google/']) {
+            const result = await submit('gemini', google, prefix + model);
+            assert.equal(result.request.url, google + '/v1beta/models/' + model + ':generateContent');
+            assert.equal(result.debug.model, model);
+            assert.deepEqual(result.request.body.generationConfig.imageConfig, {imageSize:size, aspectRatio:'1:8'});
+            contracts.push({id:prefix + model, ...result});
+        }
+        const result = await submit('openrouter', router, model);
+        assert.equal(result.request.body.model, 'google/' + model);
+        assert.equal(result.debug.model, result.request.body.model);
+        assert.deepEqual(result.request.body.image_config, {image_size:size, aspect_ratio:'1:8'});
+        contracts.push({id:model, ...result});
+    }
+    const alias = await submit('openrouter', proxy, 'nano-banana-2-lite');
+    assert.equal(alias.request.body.model, 'nano-banana-2-lite');
+    assert.equal(alias.request.body.image_config.image_size, '1K');
+    const flux = await submit('openrouter', proxy, 'nano-banana-proxy/flux');
+    assert.equal(flux.request.body.model, 'nano-banana-proxy/flux');
+    assert.deepEqual(flux.request.body.modalities, ['image']);
+    assert.equal(flux.request.body.messages[0].content.filter(p=>p.type==='image_url').length, 4);
+    contracts.push({id:'lite-alias', ...alias}, {id:'proxy-flux', ...flux});
+    checks.push('Native model prefixes follow the endpoint; proxy IDs and unrelated models stay intact');
+}
+
 async function checkBananaModels(page, checks, contracts) {
     const picker = page.locator('#iig_model_select');
     const size = page.locator('#iig_image_size');
@@ -270,6 +304,7 @@ async function checkBananaModels(page, checks, contracts) {
         }
         await checkModelPicker(page, checks, contracts);
         await checkBananaModels(page, checks, contracts);
+        await checkModelRouting(page, checks, contracts);
         assert.deepEqual(errors,[]);
         writeFileSync(path.join(artifacts,'report.json'),JSON.stringify({passed:true,engine,checks,errors,contracts},null,2));
         console.log(JSON.stringify({passed:true,engine,checks,artifacts},null,2));

@@ -36,7 +36,7 @@ After a successful generation the legacy tag is automatically converted into the
 | `style` | Style hint (optional) | `"anime"`, `"realistic"` |
 | `prompt` | Image description | `"girl with red hair"` |
 | `aspect_ratio` | Aspect ratio | `"16:9"`, `"9:16"`, `"1:1"` |
-| `image_size` | Resolution (xAI / Gemini / OpenRouter Gemini) | `"1K"`, `"2K"`, `"4K"`, `"8K"` |
+| `image_size` | Resolution (xAI / Gemini / OpenRouter Gemini) | `"1K"`, `"2K"`, `"4K"` depending on the model. Only Nano Banana 3 via Gemini supports `"8K"`. |
 | `quality` | Quality (xAI / OpenAI / Electron Hub) | `"low"`, `"medium"`, `"high"`, `"hd"` |
 
 ## Settings
@@ -216,14 +216,14 @@ Line format: `full-name (primary-trigger) — description`. If only one lorebook
 - Endpoint: `https://generativelanguage.googleapis.com` (or a proxy with the same format).
 - `POST /v1beta/models/{model}:generateContent` — inlineData parts for references + text.
 - Models: `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-2.5-flash-image` (including `-preview` suffixes). Proxy aliases `nano-banana-3`, `nano-banana-2.1`, `nano-banana-2`, `nano-banana-2-lite`, `nano-banana-pro`, `nano-banana` are supported.
-- `image_size` is omitted for 2.5 Flash (the model does not know the parameter).
+- Nano Banana 2 Lite supports only `1K`. Nano Banana 2.1 and Pro support `1K`, `2K` and `4K`. Nano Banana 2 also supports `512`, and Nano Banana 3 via Gemini adds `8K`. Gemini 2.5 Flash Image selects the resolution automatically.
 
 ### OpenRouter
 
 - Endpoint: `https://openrouter.ai/api/v1` (default).
 - `POST /chat/completions` with `modalities: ["image", "text"]` (Gemini models) or `["image"]` (flux, sourceful).
 - References are placed into `messages[0].content` as `{type:"image_url", image_url:{url: dataURL}}`.
-- `image_config: { aspect_ratio, image_size }` (snake_case).
+- `image_config: { aspect_ratio, image_size }` (snake_case). Nano Banana 3 supports `1K`, `2K` and `4K`.
 - Model list: `GET /models?input_modalities=image,text&output_modalities=image`.
 
 ### Electron Hub

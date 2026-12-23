@@ -4,7 +4,7 @@ export const MAX_GENERATION_REFERENCE_IMAGES = 5;
 const IMAGE_MODEL_KEYWORDS = [
     'dall-e', 'midjourney', 'mj', 'journey', 'stable-diffusion', 'sdxl', 'flux',
     'imagen', 'drawing', 'paint', 'image', 'seedream', 'hidream', 'dreamshaper',
-    'ideogram', 'nano-banana', 'nanobanana', 'gpt-image', 'wanx', 'qwen',
+    'ideogram', 'gpt-image', 'wanx', 'qwen',
 ];
 
 const VIDEO_MODEL_KEYWORDS = [
@@ -17,16 +17,24 @@ const NB3 = 'gemini-nano-banana-3';
 const NB21 = 'gemini-nano-banana-2.1';
 const NB2_LITE = 'gemini-3.1-flash-lite-image';
 const NB3_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?3(?:$|[^a-z0-9.])/i;
-const NB21_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?2[.-]1(?:$|[^a-z0-9])/i;
+const NB21_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?2[.-]1(?:$|[^a-z0-9.])/i;
 const NB2_LITE_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?2[-_ ]?lite(?:$|[^a-z0-9])/i;
 const NB2_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?2(?:$|[^a-z0-9.])/i;
 const NB_PRO_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?pro(?:$|[^a-z0-9])/i;
-const NB_ANY_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana/i;
+const NB_ANY_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana(?![a-z])/i;
+
+function officialGeminiFamily(id) {
+    if (!id.startsWith('gemini-')) return;
+    return GEMINI_FAMILIES.find(kind => id === kind || id.startsWith(kind + '-') || id.startsWith(kind + ':'));
+}
 
 // Only native servers use canonical IDs. Proxy labels are opaque, including prefixes and suffixes.
 export function nativeImageModel(apiType, model) {
-    if (!/^(?:(?:google|models)\/)?(?:gemini-)?nano[-_ ]?banana[-_ ]?3$/i.test(String(model || '').trim())) return model;
-    return apiType === 'openrouter' ? 'google/' + NB3 : NB3;
+    const id = String(model || '').trim().replace(/^(?:google|models)\//i, '');
+    const alias = /^(?:gemini-)?nano[-_ ]?banana(?:[-_ ]?(?:3|2[.-]1|2(?:[-_ ]?lite)?|pro))?$/i.test(id);
+    if (!alias && !officialGeminiFamily(id)) return model;
+    const name = alias ? classifyGeminiModel(id) : id;
+    return apiType === 'openrouter' ? 'google/' + name : name;
 }
 
 // ----- Model detection helpers -----
@@ -42,7 +50,7 @@ export function isImageModel(modelId) {
     // Exclude vision models
     if (mid.includes('vision') && mid.includes('preview')) return false;
 
-    return NB_ANY_LABEL.test(mid) || IMAGE_MODEL_KEYWORDS.some(kw => mid.includes(kw));
+    return isGeminiModel(mid) || IMAGE_MODEL_KEYWORDS.some(kw => mid.includes(kw));
 }
 
 export function isGeminiModel(modelId) {
@@ -62,23 +70,17 @@ export function isGeminiModel(modelId) {
  *   - `'unknown'` — вернётся optimistic default для прокси с кастомными id.
  */
 export function classifyGeminiModel(modelId) {
-    const id = String(modelId || '').toLowerCase().trim();
+    // A proxy namespace may itself contain a model name.
+    const path = String(modelId || '').toLowerCase().trim();
+    const id = path.slice(path.lastIndexOf('/') + 1);
     if (!id) return 'unknown';
 
-    const clean = id.replace(/^models\//, '');
-    const slashIdx = clean.lastIndexOf('/');
-    const bareId = slashIdx >= 0 ? clean.slice(slashIdx + 1) : clean;
+    const official = officialGeminiFamily(id);
+    if (official) return official;
+    if (NB3_LABEL.test(id)) return NB3;
+    if (NB21_LABEL.test(id)) return NB21;
+    if (NB2_LITE_LABEL.test(id)) return NB2_LITE;
 
-    if (bareId.startsWith(NB3) || NB3_LABEL.test(id)) return NB3;
-    if (bareId.startsWith(NB21) || bareId.startsWith('gemini-nano-banana-2-1') || NB21_LABEL.test(id)) return NB21;
-    if (bareId.startsWith(NB2_LITE) || NB2_LITE_LABEL.test(id)) return NB2_LITE;
-
-    // Официальные id — проверяем точные префиксы.
-    if (bareId.startsWith('gemini-3.1-flash-image')) return 'gemini-3.1-flash-image';
-    if (bareId.startsWith('gemini-3-pro-image')) return 'gemini-3-pro-image';
-    if (bareId.startsWith('gemini-2.5-flash-image')) return 'gemini-2.5-flash-image';
-
-    // Прокси-алиасы. Проверяем по убыванию специфичности.
     if (NB2_LABEL.test(id)) return 'gemini-3.1-flash-image';
     if (NB_PRO_LABEL.test(id)) return 'gemini-3-pro-image';
     if (NB_ANY_LABEL.test(id)) return 'gemini-2.5-flash-image';
@@ -135,6 +137,8 @@ const GEMINI_CAPS = Object.freeze({
         aspectRatios: STANDARD_ASPECTS,
     },
 });
+
+const GEMINI_FAMILIES = Object.keys(GEMINI_CAPS).filter(kind => kind.startsWith('gemini-'));
 
 export function getGeminiCapabilities(modelId) {
     return GEMINI_CAPS[classifyGeminiModel(modelId)] || GEMINI_CAPS.unknown;
