@@ -7,6 +7,7 @@ import {
 } from './settings.js';
 import { sanitizeForHtml } from './utils.js';
 import { fetchModels, resolveActiveProvider, A1111_RESOLUTION_PRESETS } from './providers.js';
+import { resolveImageOptions } from './modelCapabilities.js';
 import {
     NOVELAI_NUMERIC_FIELDS, NOVELAI_SAMPLERS, NOVELAI_NOISE_SCHEDULES, NOVELAI_RESOLUTION_PRESETS,
     NOVELAI_ASPECT_RATIOS, isNovelAIMedium, resolveNovelAISettings,
@@ -63,7 +64,31 @@ function buildConnectionProfilesBlockHtml(settings = getSettings()) {
     `;
 }
 
+function syncImageOptions(settings, labels) {
+    const image = resolveImageOptions(settings);
+    if (!image) return;
+    for (const [id, values, selected] of [
+        ['iig_aspect_ratio', image.caps.aspectRatios, image.aspectRatio],
+        ['iig_image_size', image.caps.imageSizes, image.imageSize],
+    ]) {
+        const select = document.getElementById(id);
+        if (!select) continue;
+        select.closest('.flex-row')?.classList.toggle('iig-hidden', !values);
+        if (!values) continue;
+        if (select.length !== values.length || values.some((value, i) => select.options[i].value !== value)) {
+            select.replaceChildren(...values.map(value => new Option(labels[value] || value, value)));
+        }
+        if (select.value !== selected) select.value = selected;
+    }
+}
+
 export function buildUpdateVisibility(settings, updateReferenceAvailability) {
+    const imageLabels = {
+        '1:1': t`1:1 (Square)`, '2:3': t`2:3 (Portrait)`, '3:2': t`3:2 (Landscape)`,
+        '3:4': t`3:4 (Portrait)`, '4:3': t`4:3 (Landscape)`, '4:5': t`4:5 (Portrait)`,
+        '5:4': t`5:4 (Landscape)`, '9:16': t`9:16 (Vertical)`, '16:9': t`16:9 (Wide)`,
+        '21:9': t`21:9 (Ultra-wide)`, '1K': t`1K (default)`,
+    };
     return () => {
         const apiType = settings.apiType;
         const isNaistera = apiType === 'naistera';
@@ -174,6 +199,7 @@ export function buildUpdateVisibility(settings, updateReferenceAvailability) {
         const avatarSection = document.getElementById('iig_avatar_section');
         if (avatarSection) {
             avatarSection.classList.toggle('iig-hidden', !(isGemini || isOpenRouter));
+            syncImageOptions(settings, imageLabels);
         }
 
         // «Общий» avatar refs блок — для Gemini / OpenAI-c-refs / OpenRouter.
@@ -448,27 +474,12 @@ export function buildApiSettingsSectionHtml(settings = getSettings()) {
             <div id="iig_avatar_section" class="iig-settings-card-nested ${settings.apiType !== 'gemini' && settings.apiType !== 'openrouter' ? 'iig-hidden' : ''}">
                 <div class="flex-row">
                     <label for="iig_aspect_ratio">${t`Aspect ratio`}</label>
-                    <select id="iig_aspect_ratio" class="flex1">
-                        <option value="1:1" ${settings.aspectRatio === '1:1' ? 'selected' : ''}>${t`1:1 (Square)`}</option>
-                        <option value="2:3" ${settings.aspectRatio === '2:3' ? 'selected' : ''}>${t`2:3 (Portrait)`}</option>
-                        <option value="3:2" ${settings.aspectRatio === '3:2' ? 'selected' : ''}>${t`3:2 (Landscape)`}</option>
-                        <option value="3:4" ${settings.aspectRatio === '3:4' ? 'selected' : ''}>${t`3:4 (Portrait)`}</option>
-                        <option value="4:3" ${settings.aspectRatio === '4:3' ? 'selected' : ''}>${t`4:3 (Landscape)`}</option>
-                        <option value="4:5" ${settings.aspectRatio === '4:5' ? 'selected' : ''}>${t`4:5 (Portrait)`}</option>
-                        <option value="5:4" ${settings.aspectRatio === '5:4' ? 'selected' : ''}>${t`5:4 (Landscape)`}</option>
-                        <option value="9:16" ${settings.aspectRatio === '9:16' ? 'selected' : ''}>${t`9:16 (Vertical)`}</option>
-                        <option value="16:9" ${settings.aspectRatio === '16:9' ? 'selected' : ''}>${t`16:9 (Wide)`}</option>
-                        <option value="21:9" ${settings.aspectRatio === '21:9' ? 'selected' : ''}>${t`21:9 (Ultra-wide)`}</option>
-                    </select>
+                    <select id="iig_aspect_ratio" class="flex1"></select>
                     <div></div>
                 </div>
                 <div class="flex-row">
                     <label for="iig_image_size">${t`Resolution`}</label>
-                    <select id="iig_image_size" class="flex1">
-                        <option value="1K" ${settings.imageSize === '1K' ? 'selected' : ''}>${t`1K (default)`}</option>
-                        <option value="2K" ${settings.imageSize === '2K' ? 'selected' : ''}>2K</option>
-                        <option value="4K" ${settings.imageSize === '4K' ? 'selected' : ''}>4K</option>
-                    </select>
+                    <select id="iig_image_size" class="flex1"></select>
                     <div></div>
                 </div>
             </div>
@@ -660,8 +671,6 @@ function applyProfileValuesToInputs(settings) {
     setSelectValue(document.getElementById('iig_model_select'), settings.model);
     setVal('iig_size', settings.size);
     setVal('iig_quality', settings.quality);
-    setVal('iig_aspect_ratio', settings.aspectRatio);
-    setVal('iig_image_size', settings.imageSize);
     setVal('iig_xai_aspect_ratio', settings.xaiAspectRatio);
     setVal('iig_xai_resolution', settings.xaiResolution);
     setVal('iig_xai_quality', settings.xaiQuality);

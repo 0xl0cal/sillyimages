@@ -1,5 +1,26 @@
 /** Model classification, limits and parameter normalization; no network or DOM. */
-import { IMAGE_MODEL_KEYWORDS, VIDEO_MODEL_KEYWORDS, MAX_GENERATION_REFERENCE_IMAGES } from './settings.js';
+export const MAX_GENERATION_REFERENCE_IMAGES = 5;
+
+const IMAGE_MODEL_KEYWORDS = [
+    'dall-e', 'midjourney', 'mj', 'journey', 'stable-diffusion', 'sdxl', 'flux',
+    'imagen', 'drawing', 'paint', 'image', 'seedream', 'hidream', 'dreamshaper',
+    'ideogram', 'nano-banana', 'gpt-image', 'wanx', 'qwen',
+];
+
+const VIDEO_MODEL_KEYWORDS = [
+    'sora', 'kling', 'jimeng', 'veo', 'pika', 'runway', 'luma',
+    'video', 'gen-3', 'minimax', 'cogvideo', 'mochi', 'seedance',
+    'vidu', 'wan-ai', 'hunyuan', 'hailuo',
+];
+
+const NB3 = 'gemini-nano-banana-3';
+const NB3_LABEL = /(?:^|[^a-z0-9])nano[-_ ]?banana[-_ ]?3(?![a-z0-9.])/i;
+
+// Only native servers use canonical IDs. Proxy labels are opaque, including prefixes and suffixes.
+export function nativeImageModel(apiType, model) {
+    if (!/^(?:(?:google|models)\/)?(?:gemini-)?nano[-_ ]?banana[-_ ]?3$/i.test(String(model || '').trim())) return model;
+    return apiType === 'openrouter' ? 'google/' + NB3 : NB3;
+}
 
 // ----- Model detection helpers -----
 
@@ -14,18 +35,14 @@ export function isImageModel(modelId) {
     // Exclude vision models
     if (mid.includes('vision') && mid.includes('preview')) return false;
 
-    // Check for image model keywords
-    for (const kw of IMAGE_MODEL_KEYWORDS) {
-        if (mid.includes(kw)) return true;
-    }
-
-    return false;
+    return NB3_LABEL.test(mid) || IMAGE_MODEL_KEYWORDS.some(kw => mid.includes(kw));
 }
 
 export function isGeminiModel(modelId) {
     const mid = String(modelId || '').toLowerCase();
     // Принимаем как прокси-алиасы (nano-banana*), так и официальные id Google.
     return mid.includes('nano-banana')
+        || NB3_LABEL.test(mid)
         || mid.startsWith('gemini-2.5-flash-image')
         || mid.startsWith('gemini-3-pro-image')
         || mid.startsWith('gemini-3.1-flash-image');
@@ -35,6 +52,7 @@ export function isGeminiModel(modelId) {
  * Классификация модели Gemini Image.
  *
  * Возвращает одну из:
+ *   - `'gemini-nano-banana-3'`
  *   - `'gemini-3.1-flash-image'` (Nano Banana 2 Preview)
  *   - `'gemini-3-pro-image'`     (Nano Banana Pro Preview)
  *   - `'gemini-2.5-flash-image'` (Nano Banana — stable)
@@ -43,6 +61,7 @@ export function isGeminiModel(modelId) {
 export function classifyGeminiModel(modelId) {
     const id = String(modelId || '').toLowerCase().trim();
     if (!id) return 'unknown';
+    if (NB3_LABEL.test(id)) return NB3;
 
     // Официальные id — проверяем точные префиксы.
     if (id.startsWith('gemini-3.1-flash-image')) return 'gemini-3.1-flash-image';
@@ -66,26 +85,34 @@ export function classifyGeminiModel(modelId) {
  *   2.5 Flash Google игнорирует/не поддерживает параметр → `null`.
  * - `aspectRatios` — whitelist значений `imageConfig.aspectRatio`.
  */
+const STANDARD_ASPECTS = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
+const EXTENDED_ASPECTS = [...STANDARD_ASPECTS, '1:4', '4:1', '1:8', '8:1'];
+const STANDARD_SIZES = ['1K', '2K', '4K'];
 const GEMINI_CAPS = Object.freeze({
+    [NB3]: {
+        maxReferences: 14,
+        imageSizes: [...STANDARD_SIZES, '8K'],
+        aspectRatios: EXTENDED_ASPECTS,
+    },
     'gemini-3.1-flash-image': {
         maxReferences: 14,
-        imageSizes: ['512', '1K', '2K', '4K'],
-        aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9', '1:4', '4:1', '1:8', '8:1'],
+        imageSizes: ['512', ...STANDARD_SIZES],
+        aspectRatios: EXTENDED_ASPECTS,
     },
     'gemini-3-pro-image': {
         maxReferences: 11,
-        imageSizes: ['1K', '2K', '4K'],
-        aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
+        imageSizes: STANDARD_SIZES,
+        aspectRatios: STANDARD_ASPECTS,
     },
     'gemini-2.5-flash-image': {
         maxReferences: 3,
         imageSizes: null, // модель не принимает imageSize, не отправляем
-        aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
+        aspectRatios: STANDARD_ASPECTS,
     },
     'unknown': {
         maxReferences: MAX_GENERATION_REFERENCE_IMAGES,
-        imageSizes: ['1K', '2K', '4K'],
-        aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
+        imageSizes: STANDARD_SIZES,
+        aspectRatios: STANDARD_ASPECTS,
     },
 });
 
@@ -99,6 +126,7 @@ export function getGeminiCapabilities(modelId) {
  * Классификация OpenRouter image-модели по префиксу провайдера.
  *
  * Возвращает одну из:
+ *   - `'gemini-nano-banana-3'`
  *   - `'gemini-3.1-flash-image'`
  *   - `'gemini-3-pro-image'`
  *   - `'gemini-2.5-flash-image'`
@@ -109,6 +137,7 @@ export function getGeminiCapabilities(modelId) {
 export function classifyOpenRouterModel(modelId) {
     const id = String(modelId || '').toLowerCase().trim();
     if (!id) return 'unknown';
+    if (NB3_LABEL.test(id)) return NB3;
 
     // Gemini через OpenRouter: префикс `google/`.
     if (id.startsWith('google/')) {
@@ -123,20 +152,11 @@ export function classifyOpenRouterModel(modelId) {
 }
 
 export function isGeminiOpenRouterModel(modelId) {
-    const kind = classifyOpenRouterModel(modelId);
-    return kind === 'gemini-3.1-flash-image'
-        || kind === 'gemini-3-pro-image'
-        || kind === 'gemini-2.5-flash-image';
+    return classifyOpenRouterModel(modelId).startsWith('gemini-');
 }
 
-/**
- * Общий whitelist aspect ratios для generic OpenRouter моделей (flux и др.)
- * Документация OpenRouter: эти пресеты маппятся в конкретные размеры на
- * их стороне. 1:4/4:1/1:8/8:1 поддерживает только gemini-3.1-flash-image.
- */
-const OPENROUTER_GENERIC_ASPECTS = Object.freeze(
-    ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
-);
+const ROUTER_NB3 = { ...GEMINI_CAPS[NB3], imageSizes: STANDARD_SIZES };
+const ROUTER_DEFAULT = { ...GEMINI_CAPS.unknown, imageSizes: null };
 
 /**
  * Capabilities OpenRouter-модели. Для gemini-* делегируется в GEMINI_CAPS,
@@ -144,14 +164,21 @@ const OPENROUTER_GENERIC_ASPECTS = Object.freeze(
  */
 export function getOpenRouterCapabilities(modelId) {
     const kind = classifyOpenRouterModel(modelId);
-    if (kind === 'gemini-3.1-flash-image' || kind === 'gemini-3-pro-image' || kind === 'gemini-2.5-flash-image') {
-        return GEMINI_CAPS[kind];
-    }
-    // flux / sourceful / unknown — aspect_ratio допустим, image_size не передаём.
+    if (kind === NB3) return ROUTER_NB3;
+    return kind.startsWith('gemini-') ? GEMINI_CAPS[kind] : ROUTER_DEFAULT;
+}
+
+export function resolveImageOptions(settings, options = {}) {
+    const model = options.model || settings.model;
+    const caps = settings.apiType === 'gemini' ? getGeminiCapabilities(model)
+        : settings.apiType === 'openrouter' ? getOpenRouterCapabilities(model) : null;
+    if (!caps) return null;
+    const pick = (values, key, fallback) => values.includes(options[key]) ? options[key]
+        : values.includes(settings[key]) ? settings[key] : fallback;
     return {
-        maxReferences: MAX_GENERATION_REFERENCE_IMAGES,
-        imageSizes: null,
-        aspectRatios: OPENROUTER_GENERIC_ASPECTS,
+        model, caps,
+        aspectRatio: pick(caps.aspectRatios, 'aspectRatio', '1:1'),
+        imageSize: caps.imageSizes ? pick(caps.imageSizes, 'imageSize', '1K') : null,
     };
 }
 

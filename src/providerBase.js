@@ -1,7 +1,7 @@
 /** Shared provider contract, URL construction and transport error mapping. */
-import { getSettings, getEffectiveEndpoint, ENDPOINT_PLACEHOLDERS, MAX_GENERATION_REFERENCE_IMAGES } from './settings.js';
+import { getSettings, getEffectiveEndpoint, ENDPOINT_PLACEHOLDERS } from './settings.js';
 import { ProviderError } from './utils.js';
-import { isImageModel } from './modelCapabilities.js';
+import { isImageModel, MAX_GENERATION_REFERENCE_IMAGES, nativeImageModel, resolveImageOptions } from './modelCapabilities.js';
 import { t } from './i18n.js';
 
 export class Provider {
@@ -75,6 +75,19 @@ export class Provider {
         const models = data.data || [];
         return models.filter(m => isImageModel(m.id)).map(m => m.id);
     }
+}
+
+export function resolveImageRequest(settings, options) {
+    const image = resolveImageOptions(settings, options);
+    if (!image) return null;
+    const domain = settings.apiType === 'gemini' ? 'googleapis.com' : 'openrouter.ai';
+    let native = false;
+    try {
+        const host = new URL(getEffectiveEndpoint(settings)).hostname;
+        native = host === domain || host.endsWith('.' + domain);
+    } catch { /* Relative endpoints are proxies. */ }
+    if (native) image.model = nativeImageModel(settings.apiType, image.model);
+    return { ...image, native };
 }
 
 export function buildGenerationUrl(settings, pathSuffix) {

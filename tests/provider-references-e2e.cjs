@@ -18,15 +18,19 @@ window.SillyTavern={getContext:()=>context};
 const realFetch=fetch.bind(window);window.requests=[];
 window.fetch=async(url,init={})=>{
  const u=String(url);
- if(u.startsWith('https://provider.invalid')){
+ if(u.startsWith('https://')){
   let body=init.body;
   if(body instanceof FormData)body=await Promise.all([...body.entries()].map(async([key,value])=>[key,value instanceof Blob?{type:value.type,bytes:[...new Uint8Array(await value.arrayBuffer())]}:value]));
   else if(typeof body==='string')body=JSON.parse(body);
   if(u.includes('/v1beta/models?'))return Response.json({models:catalog.map(id=>({name:'models/'+id}))});
-  requests.push({url:u,body});
+  if(u.includes('/models?input_modalities='))return Response.json({data:catalog.map(id=>({id}))});
+  requests.push({url:u,body,googleKey:Boolean(init.headers?.['x-goog-api-key']),bearer:Boolean(init.headers?.Authorization),attribution:Boolean(init.headers?.['X-Title'])});
   if(u.endsWith('/api/models'))return Response.json({models:[{id:'banana',references:true},{id:'novelai-v5',references:false,negative_prompt:true}]});
-  return Response.json({data:[{b64_json:'${png}'}],data_url:'data:image/png;base64,${png}',candidates:[{content:{parts:[{inlineData:{mimeType:'image/png',data:'${png}'}}]}}],choices:[{message:{images:[{image_url:{url:'data:image/png;base64,${png}'}}]}}]});
+  const parts=[{thought:true,inlineData:{mimeType:'image/png',data:'AQ=='}},{inlineData:{mimeType:'image/png',data:'${png}'}}];
+  return Response.json({data:[{b64_json:'${png}'}],data_url:'data:image/png;base64,${png}',candidates:[{content:{parts}}],choices:[{message:{images:[{image_url:{url:'data:image/png;base64,${png}'}}]}}]});
  }
+ if(u.endsWith('.jpg'))return new Response(new Uint8Array([255,216,255]),{headers:{'Content-Type':'image/jpeg'}});
+ if(u.endsWith('.webp'))return new Response('RIFF',{headers:{'Content-Type':'image/webp'}});
  if(u.endsWith('.png')||u.startsWith('/characters/')||u.startsWith('/User Avatars/')||u.startsWith('/thumbnail'))return new Response(Uint8Array.from(atob('${png}'),c=>c.charCodeAt(0)),{headers:{'Content-Type':'image/png'}});
  if(u.startsWith('/api/'))return Response.json([]);
  return realFetch(url,init);
@@ -98,6 +102,120 @@ async function checkModelPicker(page, checks, contracts) {
     checks.push('A refresh keeps custom IDs and never silently chooses between multiple models');
 }
 
+async function checkBananaModels(page, checks, contracts) {
+    const picker = page.locator('#iig_model_select');
+    const size = page.locator('#iig_image_size');
+    const ratio = page.locator('#iig_aspect_ratio');
+    const proxyId = '[Vertex]nano-banana-3';
+    const routerId = 'google/gemini-nano-banana-3';
+    const generate = async (options = {}) => page.evaluate(async options => {
+        const image = await app.pipeline.generateImageWithRetry('landscape','',null,options);
+        return {image, request:requests.at(-1), debug:app.settingsModule.getLastRequestSnapshot().metadata};
+    }, options);
+    await page.setViewportSize({width:390, height:844});
+    await refreshCatalog(page, [proxyId]);
+    assert.deepEqual(await picker.locator('option').evaluateAll(opts => opts.map(o => o.value)), [proxyId]);
+    assert.equal(await page.evaluate(() => app.providers.getActiveProviderMaxReferences()), 14);
+    await size.selectOption('8K', {timeout:3000});
+    await ratio.selectOption('1:8');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const proxy = await generate();
+    assert.ok(proxy.request.url.endsWith('/%5BVertex%5Dnano-banana-3:generateContent'));
+    assert.ok(proxy.request.bearer && !proxy.request.googleKey);
+    assert.deepEqual(proxy.request.body.generationConfig.imageConfig, {imageSize:'8K',aspectRatio:'1:8'});
+    assert.equal(proxy.image, 'data:image/png;base64,'+png);
+    contracts.push({id:'gemini-proxy',...proxy});
+    checks.push('Gemini keeps the proxy catalog and encoded ID, renders 8K on mobile and skips thought images');
+
+    const profilesPicker = page.locator('#iig_profile_select');
+    await page.locator('#iig_profile_save_as').click();
+    const geminiProfile = await profilesPicker.inputValue();
+    await page.evaluate(id => {window.catalog=[id,'google/gemini-3-pro-image'];},routerId);
+    await page.locator('#iig_api_type').selectOption('openrouter');
+    await picker.selectOption(routerId);
+    assert.equal(await size.locator('option[value="8K"]').count(), 0);
+    assert.equal(await size.inputValue(), '1K');
+    const router = await generate();
+    assert.deepEqual(router.request.body.image_config,{image_size:'1K',aspect_ratio:'1:8'});
+    assert.equal(router.debug.imageSize, '1K');
+    assert.deepEqual(router.request.body.modalities, ['image','text']);
+    await picker.selectOption('google/gemini-3-pro-image');
+    assert.equal(await ratio.inputValue(), '1:1');
+    const pro = await generate({imageSize:'8K',aspectRatio:'1:8'});
+    assert.deepEqual(pro.request.body.image_config,{image_size:'1K',aspect_ratio:'1:1'});
+    assert.deepEqual([pro.debug.imageSize,pro.debug.aspectRatio], ['1K','1:1']);
+    await page.locator('#iig_profile_save_as').click();
+    const profiles = await page.evaluate(id => {
+        const {settings,settingsModule}=app;
+        const created=settingsModule.getActiveConnectionProfile(settings);
+        const original=settings.connectionProfiles.find(p=>p.id===id);
+        return [created.imageSize,created.aspectRatio,original.imageSize,original.aspectRatio];
+    }, geminiProfile);
+    assert.deepEqual(profiles,['1K','1:1','8K','1:8']);
+    await refreshCatalog(page, ['google/gemini-3-pro-image']);
+    assert.equal(await picker.locator('option').count(),1);
+    await page.evaluate(id => {window.catalog=[id];},proxyId);
+    await profilesPicker.selectOption(geminiProfile);
+    assert.equal(await size.inputValue(), '8K');
+    assert.equal(await ratio.inputValue(), '1:8');
+    assert.equal(await picker.inputValue(), proxyId);
+    contracts.push({id:'openrouter-nb3',...router},{id:'openrouter-pro',...pro,profiles});
+    checks.push('OpenRouter picker, profile, snapshot and HTTP use the same supported dimensions');
+
+    const raw = await page.evaluate(async () => {
+        const {settings,providers} = app;
+        const submit = async (apiType, endpoint) => {
+            const requestSettings={...settings,apiType,endpoint,rawEndpoint:true,model:'nano-banana-3'};
+            const refs=apiType==='gemini' ? ['/9j/', 'UklGRg==', 'AA=='] : [];
+            await providers.resolveActiveProvider(requestSettings).generate({prompt:'test',settings:requestSettings,references:refs});
+            return requests.at(-1);
+        };
+        return [
+            await submit('gemini','https://notgoogleapis.com/exact'),
+            await submit('openrouter','https://notopenrouter.ai/exact'),
+            providers.getGeminiCapabilities('nano-banana-30').imageSizes,
+        ];
+    });
+    assert.equal(raw[0].url,'https://notgoogleapis.com/exact');
+    assert.ok(raw[0].bearer && !raw[0].googleKey);
+    assert.deepEqual(raw[0].body.contents[0].parts.slice(0,3).map(p=>p.inlineData.mimeType),['image/jpeg','image/webp','image/png']);
+    assert.equal(raw[1].url,'https://notopenrouter.ai/exact');
+    assert.ok(!raw[1].attribution);
+    assert.equal(raw[1].body.model,'nano-banana-3');
+    assert.ok(!raw[2]?.includes('8K'));
+    checks.push('Raw endpoints and similar hostnames keep proxy IDs and headers; NB30 is not NB3');
+
+    for (const apiType of ['gemini','openrouter']) {
+        const result = await page.evaluate(async apiType => {
+            const {providers,settings}=app;
+            const owned={...settings,apiType,model:'nano-banana',endpoint:apiType==='gemini'
+                ? 'https://generativelanguage.googleapis.com' : 'https://openrouter.ai/api/v1'};
+            const provider=providers.resolveActiveProvider(owned);
+            const options={model:'nano-banana-3',imageSize:'4K',aspectRatio:'8:1'};
+            const matchedAdditionalRefs=Array.from({length:16},(_,i)=>({name:'ref'+i,imagePath:'/ref'+i+['.jpg','.webp','.png'][i%3]}));
+            const refs=await provider.collectReferences({settings:owned,providerOptions:options,matchedAdditionalRefs});
+            await provider.generate({prompt:'portrait',settings:owned,references:refs,options});
+            return {count:refs.length,model:owned.model,request:requests.at(-1)};
+        },apiType);
+        const {request}=result;
+        assert.equal(result.model,'nano-banana');
+        assert.equal(result.count,14);
+        if (apiType==='gemini') {
+            assert.ok(request.url.endsWith('/gemini-nano-banana-3:generateContent'));
+            assert.ok(request.googleKey && !request.bearer);
+            const images=request.body.contents[0].parts.filter(p=>p.inlineData).map(p=>p.inlineData);
+            assert.equal(images.length,14);
+            assert.deepEqual(images.slice(4,6),[{mimeType:'image/jpeg',data:'/9j/'},{mimeType:'image/webp',data:'UklGRg=='}]);
+        } else {
+            assert.ok(request.attribution);
+            assert.equal(request.body.model,routerId);
+            assert.equal(request.body.messages[0].content.filter(p=>p.type==='image_url').length,14);
+        }
+        contracts.push({id:apiType+'-override',...result});
+        checks.push(apiType+': native IDs, request-only overrides and 14 reference slots');
+    }
+}
+
 (async () => {
     const engine = process.env.IIG_BROWSER_ENGINE || 'chromium';
     const artifacts = path.join(__dirname, 'artifacts', 'provider-references-' + engine);
@@ -115,7 +233,9 @@ async function checkModelPicker(page, checks, contracts) {
             ['electronhub', 'flux-1-kontext-pro', 1, ['char','user']],
             ['xai', 'grok-imagine-image-2.0', 3, ['char','user']],
             ['gemini', 'gemini-3-pro-image-preview', 11, ['user','char']],
+            ['gemini', 'gemini-nano-banana-3', 14, ['user','char']],
             ['openrouter', 'google/gemini-3-pro-image-preview', 11, ['user','char']],
+            ['openrouter', 'google/gemini-nano-banana-3', 14, ['user','char']],
             ['naistera', 'banana', Infinity, ['user','char']],
         ]) {
             const result = await page.evaluate(async ({id,model}) => {
@@ -129,10 +249,10 @@ async function checkModelPicker(page, checks, contracts) {
             }, {id,model});
             const sources = [...order,...order,'additional','context'].slice(0,limit);
             assert.deepEqual(result.refs.map(ref=>ref.source),sources,id+': attachment priority');
-            assert.ok(result.refs.every(ref=>ref.dataUrl===['xai','openrouter','naistera'].includes(id)),id+': image format');
+            assert.ok(result.refs.every(ref=>ref.dataUrl===['gemini','xai','openrouter','naistera'].includes(id)),id+': image format');
             assert.match(result.image,/^data:image\/(png|jpeg);base64,/,id+': decoded response');
             contracts.push({id,...result});
-            checks.push(id+': reference priority, limit, format and generation request');
+            checks.push(id+' '+model+': reference priority, limit, format and generation request');
         }
         const textOnly = await page.evaluate(async()=>{
             Object.assign(app.settings,{apiType:'naistera',naisteraModel:'novelai-v5'});
@@ -149,6 +269,7 @@ async function checkModelPicker(page, checks, contracts) {
             checks.push('Naistera '+mode+': avatar description policy');
         }
         await checkModelPicker(page, checks, contracts);
+        await checkBananaModels(page, checks, contracts);
         assert.deepEqual(errors,[]);
         writeFileSync(path.join(artifacts,'report.json'),JSON.stringify({passed:true,engine,checks,errors,contracts},null,2));
         console.log(JSON.stringify({passed:true,engine,checks,artifacts},null,2));

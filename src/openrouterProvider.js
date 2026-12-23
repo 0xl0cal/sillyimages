@@ -3,19 +3,11 @@ import { getSettings, iigLog, getEffectiveRefInstruction } from './settings.js';
 import { imageUrlToDataUrl, fetchWithTimeout, ProviderError, isRetryableHttpStatus } from './utils.js';
 import { buildFinalGenerationPrompt } from './parser.js';
 import { t } from './i18n.js';
-import { Provider, buildGenerationUrl, throwAsProviderError } from './providerBase.js';
+import { Provider, buildGenerationUrl, resolveImageRequest, throwAsProviderError } from './providerBase.js';
 import { classifyOpenRouterModel, getOpenRouterCapabilities, isGeminiOpenRouterModel } from './modelCapabilities.js';
 import { getReferenceImage, getReferenceDescription } from './references.js';
 import { referenceTextLabel, collectProviderReferences } from './providerReferences.js';
 import { extractOpenRouterImage } from './imageResponse.js';
-
-function isOpenRouterAiHost(url) {
-    try {
-        return new URL(url).hostname.endsWith('openrouter.ai');
-    } catch {
-        return false;
-    }
-}
 
 // ----- OpenRouter (chat completions с modalities=image) -----
 
@@ -68,33 +60,16 @@ export class OpenRouterProvider extends Provider {
     }
 
     async collectReferences(ctx) {
-        const maxRefs = getOpenRouterCapabilities((ctx.settings || getSettings()).model).maxReferences;
+        const model = ctx.providerOptions?.model || (ctx.settings || getSettings()).model;
+        const maxRefs = getOpenRouterCapabilities(model).maxReferences;
         return collectProviderReferences(ctx, maxRefs, 'dataUrl', [['user', 'sendUserAvatar'], ['char', 'sendCharAvatar']]);
     }
 
     async generate({ prompt, style, references = [], options = {}, settings = getSettings() }) {
         const url = buildGenerationUrl(settings, '/chat/completions');
 
-        const model = settings.model;
-        const caps = getOpenRouterCapabilities(model);
+        const { model, caps, aspectRatio, imageSize, native } = resolveImageRequest(settings, options);
         const isGeminiOR = isGeminiOpenRouterModel(model);
-
-        // aspect_ratio: валидируем по caps.
-        let aspectRatio = options.aspectRatio || settings.aspectRatio || '1:1';
-        if (!caps.aspectRatios.includes(aspectRatio)) {
-            iigLog('WARN', `Invalid aspect_ratio "${aspectRatio}" for ${model}, falling back`);
-            aspectRatio = caps.aspectRatios.includes(settings.aspectRatio) ? settings.aspectRatio : '1:1';
-        }
-
-        // image_size: только для Gemini 3 pro / 3.1 flash (список не null).
-        let imageSize = null;
-        if (Array.isArray(caps.imageSizes)) {
-            imageSize = options.imageSize || settings.imageSize || '1K';
-            if (!caps.imageSizes.includes(imageSize)) {
-                iigLog('WARN', `Invalid image_size "${imageSize}" for ${model}, falling back`);
-                imageSize = caps.imageSizes.includes(settings.imageSize) ? settings.imageSize : '1K';
-            }
-        }
 
         let fullPrompt = buildFinalGenerationPrompt(prompt, style, options.matchedAdditionalRefs || [], settings);
 
@@ -157,7 +132,7 @@ export class OpenRouterProvider extends Provider {
         // (для аттрибуции в их leaderboard'е). 3rd-party OpenRouter-совместимые
         // сервисы часто не разрешают X-Title в CORS — добавим только если
         // endpoint реально на openrouter.ai.
-        if (isOpenRouterAiHost(url)) {
+        if (native) {
             headers['HTTP-Referer'] = window.location.origin;
             headers['X-Title'] = 'SillyTavern Inline Image Generation';
         }

@@ -11,6 +11,7 @@ import {
     getEffectiveNegativePrompt,
 } from './settings.js';
 import { getNovelAIResolution, isNovelAIMedium, resolveNovelAISettings, NOVELAI_MEDIUM_NEGATIVE } from './novelai.js';
+import { resolveImageRequest } from './providerBase.js';
 import {
     saveImageToFile,
     saveNaisteraMediaToFile,
@@ -227,9 +228,10 @@ function buildRequestSnapshot({ prompt, style, references, matchedAdditionalRefs
         }
     }
 
+    const image = resolveImageRequest(settings, options);
     const model = settings.apiType === 'naistera'
         ? normalizeNaisteraModel(settings.naisteraModel)
-        : (settings.model || '');
+        : (image?.model || settings.model || '');
 
     const aspectRatio = settings.apiType === 'novelai'
         ? (options?.aspectRatio || settings.novelaiAspectRatio)
@@ -237,8 +239,11 @@ function buildRequestSnapshot({ prompt, style, references, matchedAdditionalRefs
         ? (options?.aspectRatio || settings.naisteraAspectRatio)
         : settings.apiType === 'xai'
             ? (options?.aspectRatio || settings.xaiAspectRatio)
-            : (options?.aspectRatio || settings.aspectRatio);
+            : (image?.aspectRatio || options?.aspectRatio || settings.aspectRatio);
     const nativeSettings = settings.apiType === 'novelai' ? resolveNovelAISettings(settings) : null;
+    const defaultSize = settings.apiType === 'xai' ? settings.xaiResolution : settings.imageSize;
+    const imageSize = image ? (image.imageSize || '')
+        : nativeSettings ? nativeSettings.novelaiResolution : (options?.imageSize || defaultSize || '');
     const novelaiResolution = nativeSettings
         ? getNovelAIResolution({ ...nativeSettings, novelaiAspectRatio: aspectRatio }) : null;
 
@@ -276,9 +281,7 @@ function buildRequestSnapshot({ prompt, style, references, matchedAdditionalRefs
             apiType: settings.apiType,
             model,
             aspectRatio,
-            imageSize: nativeSettings ? nativeSettings.novelaiResolution : settings.apiType === 'xai'
-                ? (options?.imageSize || settings.xaiResolution || '')
-                : (options?.imageSize || settings.imageSize || ''),
+            imageSize,
             size: novelaiResolution ? `${novelaiResolution.width}x${novelaiResolution.height}` : settings.size || '',
             quality: settings.apiType === 'novelai' ? '' : settings.apiType === 'xai'
                 ? (options?.quality || settings.xaiQuality || '')

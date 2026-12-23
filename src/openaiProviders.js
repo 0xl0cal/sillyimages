@@ -1,6 +1,6 @@
 /** OpenAI-compatible image edits, xAI JSON edits and Electron Hub catalogs. */
 import {
-    getSettings, iigLog, ENDPOINT_PLACEHOLDERS, MAX_GENERATION_REFERENCE_IMAGES, getEffectiveEndpoint,
+    getSettings, iigLog, ENDPOINT_PLACEHOLDERS, getEffectiveEndpoint,
     getEffectiveRefInstruction,
 } from './settings.js';
 import { base64ToBlob, fetchWithTimeout, ProviderError, isRetryableHttpStatus } from './utils.js';
@@ -9,7 +9,7 @@ import { t } from './i18n.js';
 import { Provider, buildGenerationUrl, throwAsProviderError } from './providerBase.js';
 import {
     isImageModel, classifyOpenAIModel, isGptImageFamily, getOpenAIModelMaxReferences, aspectRatioToSize,
-    normalizeQualityForModel,
+    normalizeQualityForModel, MAX_GENERATION_REFERENCE_IMAGES,
 } from './modelCapabilities.js';
 import { getReferenceImage, buildAvatarReferencePromptBlock } from './references.js';
 import { appendPromptBlock, collectProviderReferences } from './providerReferences.js';

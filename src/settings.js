@@ -1,17 +1,12 @@
-/**
- * Settings, defaults, migration и logger для Inline Image Generation.
- *
- * Содержит только код, который не зависит от других модулей расширения.
- * Все остальные модули могут безопасно импортировать отсюда.
- */
+/** Settings, defaults and logging for Inline Image Generation. */
 
 import { t } from './i18n.js';
+import { resolveImageOptions } from './modelCapabilities.js';
 
 export const MODULE_NAME = 'inline_image_gen';
 
 // Limits / глобальные константы размерностей.
 export const MAX_CONTEXT_IMAGES = 3;
-export const MAX_GENERATION_REFERENCE_IMAGES = 5;
 // Lorebooks can contain a large catalog; provider limits are applied when
 // references are matched for a request.
 export const MAX_ADDITIONAL_REFERENCES = 256;
@@ -299,8 +294,8 @@ export const defaultSettings = Object.freeze({
     sendUserAvatar: false,
     useActiveUserPersonaAvatar: false,
     userAvatarFile: '', // Selected user avatar filename from /User Avatars/
-    aspectRatio: '1:1', // "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"
-    imageSize: '1K', // "1K", "2K", "4K"
+    aspectRatio: '1:1',
+    imageSize: '1K',
     // xAI Imagine
     xaiAspectRatio: '1:1',
     xaiResolution: '1k',
@@ -461,6 +456,11 @@ export function extractConnectionFields(settings = getSettings()) {
     for (const key of CONNECTION_FIELDS) {
         snapshot[key] = settings[key];
     }
+    const image = resolveImageOptions(settings);
+    if (image) {
+        snapshot.aspectRatio = image.aspectRatio;
+        snapshot.imageSize = image.imageSize ?? defaultSettings.imageSize;
+    }
     return snapshot;
 }
 
@@ -575,20 +575,6 @@ export function removeConnectionProfile(profileId, settings = getSettings()) {
     }
     return true;
 }
-
-// ----- Image/Video model keyword lists (used by providers.js) -----
-
-export const IMAGE_MODEL_KEYWORDS = [
-    'dall-e', 'midjourney', 'mj', 'journey', 'stable-diffusion', 'sdxl', 'flux',
-    'imagen', 'drawing', 'paint', 'image', 'seedream', 'hidream', 'dreamshaper',
-    'ideogram', 'nano-banana', 'gpt-image', 'wanx', 'qwen',
-];
-
-export const VIDEO_MODEL_KEYWORDS = [
-    'sora', 'kling', 'jimeng', 'veo', 'pika', 'runway', 'luma',
-    'video', 'gen-3', 'minimax', 'cogvideo', 'mochi', 'seedance',
-    'vidu', 'wan-ai', 'hunyuan', 'hailuo',
-];
 
 // ----- Endpoint constants (UI + provider helpers) -----
 
