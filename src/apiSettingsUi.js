@@ -951,7 +951,10 @@ export function bindApiSectionEvents(settings, updateVisibility) {
             if (!isCurrent()) return [];
             if (select) {
                 let current = isNaistera ? normalizeNaisteraModel(settings.naisteraModel) : (settings.model || '');
-                if ((isNaistera || settings.apiType === 'novelai') && models.length > 0 && !models.includes(current)) {
+                // A blank A1111 model uses the checkpoint already loaded on the server.
+                const onlyChoice = !current && models.length === 1 && settings.apiType !== 'a1111';
+                const catalogOnly = isNaistera || settings.apiType === 'novelai';
+                if (onlyChoice || (catalogOnly && models.length > 0 && !models.includes(current))) {
                     current = models[0];
                     settings[isNaistera ? 'naisteraModel' : 'model'] = current;
                     if (!isNaistera) syncModelInputs(current);
@@ -960,9 +963,9 @@ export function bindApiSectionEvents(settings, updateVisibility) {
                 const provider = resolveActiveProvider(settings);
                 const inList = current && models.includes(current);
                 const optionsHtml = [
+                    ...(!current ? [`<option value="" selected disabled>${t`-- Select a model --`}</option>`] : []),
                     ...models.map((m) => `<option value="${sanitizeForHtml(m)}" ${m === current ? 'selected' : ''}>${sanitizeForHtml(provider?.getModelLabel(m) || m)}</option>`),
                     ...(!inList && current ? [`<option value="${sanitizeForHtml(current)}" selected>${sanitizeForHtml(current)}${isNaistera ? '' : ` ${t`(custom)`}`}</option>`] : []),
-                    ...(models.length === 0 && !current ? [`<option value="" selected disabled>${t`-- Select a model --`}</option>`] : []),
                 ];
                 select.innerHTML = optionsHtml.join('');
             }
