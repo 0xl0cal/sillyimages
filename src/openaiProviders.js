@@ -9,7 +9,7 @@ import { t } from './i18n.js';
 import { Provider, buildGenerationUrl, throwAsProviderError } from './providerBase.js';
 import {
     isImageModel, classifyOpenAIModel, isGptImageFamily, getOpenAIModelMaxReferences, aspectRatioToSize,
-    normalizeQualityForModel, MAX_GENERATION_REFERENCE_IMAGES,
+    normalizeQualityForModel,
 } from './modelCapabilities.js';
 import { getReferenceImage, buildAvatarReferencePromptBlock } from './references.js';
 import { appendPromptBlock, collectProviderReferences } from './providerReferences.js';
@@ -33,12 +33,15 @@ export class OpenAIProvider extends Provider {
     async collectReferences(ctx) {
         const model = ctx.providerOptions?.model || (ctx.settings || getSettings()).model;
         const modelKind = classifyOpenAIModel(model);
-        // Flux Kontext принимает только 1 reference; gpt-image-* — до MAX.
-        const maxRefs = getOpenAIModelMaxReferences(modelKind) || MAX_GENERATION_REFERENCE_IMAGES;
+        const maxRefs = getOpenAIModelMaxReferences(modelKind);
         return collectProviderReferences(ctx, maxRefs, 'base64');
     }
 
-    async generate({ prompt, style, references = [], options = {}, settings = getSettings() }) {
+    async generate({ prompt, style, references: supplied = [], options = {}, settings = getSettings() }) {
+        const model = options.model || settings.model;
+        const modelKind = classifyOpenAIModel(model);
+        // Direct calls and collected requests must use the same attachment budget.
+        const references = supplied.slice(0, getOpenAIModelMaxReferences(modelKind));
         let fullPrompt = buildFinalGenerationPrompt(prompt, style, options.matchedAdditionalRefs || [], settings);
         fullPrompt = appendPromptBlock(fullPrompt, buildAvatarReferencePromptBlock(references, settings));
 
@@ -51,8 +54,6 @@ export class OpenAIProvider extends Provider {
             }
         }
 
-        const model = options.model || settings.model;
-        const modelKind = classifyOpenAIModel(model);
         const requestedSize = options.aspectRatio
             ? (aspectRatioToSize(options.aspectRatio, modelKind) || settings.size)
             : settings.size;
