@@ -19,6 +19,7 @@ const parameters = (max, medium = false) => ({
 });
 const models = [
     {id: 'nano-banana-2', name: 'Nano Banana 2', references: true},
+    {id: 'nano-banana-3', name: 'Nano Banana 3', references: true},
     {id: 'novelai-v4.5', name: 'NovelAI V4.5', references: false, negative_prompt: true, parameters: parameters(28)},
     {id: 'novelai-v5', name: 'NovelAI V5', references: false, negative_prompt: true, parameters: parameters(23)},
     {id: 'novelai-v5-medium', name: 'NovelAI V5 Medium', references: false, negative_prompt: false, parameters: parameters(14, true)},
@@ -79,6 +80,8 @@ const server = createServer((req, res) => {
     try {
         await page.goto(`http://127.0.0.1:${server.address().port}`);
         await page.waitForFunction(() => window.ready);
+        assert.equal(await page.locator('#iig_naistera_video_test').count(),0);
+        assert.equal(await page.locator('#iig_naistera_polling').count(),1);
         await page.locator('[data-section-id="iig_api_section"] > summary').click();
         await page.locator('#iig_api_section .iig-settings-group').evaluateAll(groups => groups.forEach(g => g.open = true));
         await page.locator('#iig_refresh_naistera_models').click();
@@ -342,6 +345,29 @@ const server = createServer((req, res) => {
         assert.deepEqual([native.body.parameters.steps,native.body.parameters.cfg_rescale,native.body.parameters.sampler], [28,0.25,'k_euler']);
         assert.equal(native.body.parameters.negative_prompt,'CUSTOM_NEGATIVE');
         checks.push('High settings restored; request-only Medium override leaves defaults unchanged');
+        const api = page.locator('#iig_api_type');
+        const picker = page.locator('#iig_model_select');
+        const size = page.locator('#iig_image_size');
+        await api.selectOption('gemini');
+        await picker.selectOption('gemini-nano-banana-3');
+        await size.selectOption('8K');
+        await page.locator('#iig_aspect_ratio').selectOption('1:8');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        assert.equal(await page.evaluate(() => app.providers.getActiveProviderMaxReferences()), 14);
+        assert.equal(await page.locator('#iig_avatar_refs_section').evaluate(el => el.classList.contains('iig-hidden')), false);
+        await api.selectOption('openrouter');
+        await picker.selectOption('google/gemini-nano-banana-3');
+        assert.equal(await size.locator('option[value="8K"]').count(), 0);
+        assert.equal(await size.inputValue(), '1K');
+        await api.selectOption('gemini');
+        await picker.selectOption('gemini-nano-banana-3');
+        assert.equal(await size.inputValue(), '8K');
+        assert.equal(await picker.locator('option[value="gemini-nano-banana-3"]').count(), 1);
+        await api.selectOption('naistera');
+        await page.locator('#iig_naistera_model').selectOption('nano-banana-3');
+        assert.equal(await page.locator('#iig_naistera_refs_section').evaluate(el => el.classList.contains('iig-hidden')), false);
+        assert.equal((await generate()).model, 'nano-banana-3');
+        checks.push('Nano Banana 3: model pickers, mobile layout, reference controls and provider-specific sizes');
         assert.deepEqual(errors, []);
         writeFileSync(path.join(artifacts,'report.json'),JSON.stringify({passed:true,checks,errors,guardedRequests,allowance,blocked},null,2));
         console.log(JSON.stringify({passed:true,checks,artifacts},null,2));

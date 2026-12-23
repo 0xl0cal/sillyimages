@@ -1,6 +1,11 @@
 /* Inline Image Generation Extension Styles */
 
 /* Settings Panel */
+#iig_settings_root > .inline-drawer-content {
+    /* Library content owns the height, including during host drawer animations. */
+    height: auto !important;
+}
+
 .iig-settings {
     display: flex;
     flex-direction: column;
@@ -760,6 +765,7 @@
 
 .iig-library-entities {
     display: flex;
+    contain: layout style;
     max-height: 560px;
     min-width: 0;
     flex-direction: column;
@@ -1136,7 +1142,7 @@
     transform: rotate(45deg);
 }
 
-.iig-character-library img[data-iig-library-src] {
+.iig-character-library img[data-iig-library-src]:not([src]) {
     opacity: 0;
 }
 
@@ -2033,32 +2039,9 @@ fieldset.iig-additional-ref-image-actions {
     margin-bottom: 4px;
 }
 
-.iig-video-frequency-row {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin-top: 6px;
-}
 
-.iig-video-frequency-input {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
 
-.iig-video-frequency-input input {
-    flex: 0 0 88px;
-    width: 88px !important;
-    min-width: 88px;
-    max-width: 88px;
-    text-align: center;
-}
 
-.iig-video-frequency-input span {
-    flex: 0 0 auto;
-}
 
 /* Avatar options section - shown only for nano-banana */
 .iig-avatar-section {
@@ -2737,6 +2720,7 @@ body.iig-actions-hidden .iig-img-actions {
 /* ==================== Lightbox ==================== */
 
 .iig-lightbox {
+    contain: layout style;
     margin: 0;
     border: 0;
     max-width: none;
@@ -2880,13 +2864,15 @@ body.iig-actions-hidden .iig-img-actions {
     object-fit: contain;
     cursor: zoom-in;
     background: #000;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translate(0, 0) scale(1);
     transform-origin: center center;
     transition: transform 0.18s cubic-bezier(0.2, 0.75, 0.25, 1);
-    will-change: transform;
-    backface-visibility: hidden;
     touch-action: none;
     -webkit-user-drag: none;
+}
+
+.iig-lightbox[open] .iig-lightbox-img {
+    will-change: transform;
 }
 
 .iig-lightbox.zoomed .iig-lightbox-img {

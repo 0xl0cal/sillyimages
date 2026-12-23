@@ -11,6 +11,7 @@ async function loadExtension({ respond } = {}) {
     const context = vm.createContext({
         console, URL, Blob, FormData, AbortController, setTimeout, clearTimeout,
         structuredClone, atob, btoa,
+        window: { location: { origin: 'https://tavern.test' } },
         SillyTavern: { getContext: () => tavern },
         fetch: async (url, init = {}) => {
             requests.push({ url, ...init });
@@ -47,7 +48,7 @@ async function loadExtension({ respond } = {}) {
     const settings = settingsModule.getSettings();
     Object.assign(settings, { apiType: 'naistera', endpoint: 'https://example.test', apiKey: 'test', naisteraModel: 'image-model', novelaiNeverSpendAnlas: false });
     return {
-        requests, settings, settingsModule, providers: providers.namespace,
+        tavern, requests, settings, settingsModule, providers: providers.namespace,
         parser: moduleFor(path.join(sourceDir, 'parser.js')).namespace,
         references: moduleFor(path.join(sourceDir, 'references.js')).namespace,
         utils: moduleFor(path.join(sourceDir, 'utils.js')).namespace,
@@ -333,6 +334,152 @@ test('native NovelAI reports API errors and empty responses', async () => {
         Object.assign(settings, { apiType: 'novelai', endpoint: '', model: 'nai-diffusion-5-full', novelaiCharacterDescriptionsMode: 'none' });
         await assert.rejects(providers.resolveActiveProvider(settings).generate({ prompt: 'scene' }), pattern);
     }
+});
+
+test('Nano Banana 3 IDs do not inherit the original Nano Banana limits', async () => {
+    const { providers, settings } = await loadExtension();
+    for (const id of ['gemini-nano-banana-3', '[Vertex]nano-banana-3', 'Nano Banana 3', 'google/gemini-nano-banana-3']) {
+        assert.ok(providers.isImageModel(id) && providers.isGeminiModel(id));
+        assert.equal(providers.classifyGeminiModel(id), 'gemini-nano-banana-3');
+        for (const apiType of ['gemini', 'openrouter']) {
+            assert.equal(providers.getActiveProviderMaxReferences({ ...settings, apiType, model: id }), 14);
+        }
+    }
+    assert.notEqual(providers.classifyGeminiModel('nano-banana-30'), 'gemini-nano-banana-3');
+    assert.equal(providers.getGeminiCapabilities('nano-banana').maxReferences, 3);
+    assert.equal(providers.getGeminiCapabilities('nano-banana').imageSizes, null);
+    assert.equal(providers.getGeminiCapabilities('nano-banana-pro').maxReferences, 11);
+    assert.equal(providers.getGeminiCapabilities('nano-banana-2').imageSizes.includes('8K'), false);
+});
+
+test('Gemini NB3 keeps both avatars and correct MIME types within 14 slots, then returns the final image', async () => {
+    const { tavern, settings, requests, providers } = await loadExtension({ respond(url, init) {
+        if (init.method === 'POST') return Response.json({ candidates: [{ content: { parts: [
+            { thought: true, inlineData: { mimeType: 'image/png', data: 'AQ==' } },
+            { inline_data: { mime_type: 'image/png', data: 'Ag==' } },
+        ] } }] });
+        const type = url.endsWith('.jpg') ? 'image/jpeg' : url.endsWith('.webp') ? 'image/webp' : 'image/png';
+        return new Response(new Uint8Array([0]), { headers: { 'Content-Type': type } });
+    } });
+    Object.assign(tavern, { characterId: 0, characters: [{ name: 'Ethan', avatar: 'Ethan.webp' }] });
+    Object.assign(settings, {
+        apiType: 'gemini', endpoint: 'https://generativelanguage.googleapis.com', model: 'nano-banana-3',
+        sendUserAvatar: true, sendCharAvatar: true, userAvatarFile: 'Zach.jpg', useActiveUserPersonaAvatar: false,
+        imageSize: '8K', aspectRatio: '1:8',
+    });
+    const provider = new providers.GeminiProvider();
+    const matchedAdditionalRefs = Array.from({ length: 16 }, (_, i) => ({ name: 'ref' + i, imagePath: '/ref' + i + '.png' }));
+    const references = await provider.collectReferences({ matchedAdditionalRefs });
+    assert.equal(references.length, 14);
+    assert.equal(requests.length, 14);
+    assert.equal(await provider.generate({ prompt: 'portrait', references }), 'data:image/png;base64,Ag==');
+    const req = requests.at(-1);
+    assert.equal(req.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent');
+    assert.equal(req.headers['x-goog-api-key'], 'test');
+    const body = JSON.parse(req.body);
+    assert.deepEqual(body.generationConfig.imageConfig, { aspectRatio: '1:8', imageSize: '8K' });
+    const images = body.contents[0].parts.filter(p => p.inlineData).map(p => p.inlineData);
+    assert.equal(images.length, 14);
+    assert.deepEqual(images.slice(0, 3).map(p => p.mimeType), ['image/jpeg', 'image/webp', 'image/png']);
+    assert.ok(images.every(p => p.data === 'AA=='));
+});
+
+test('Gemini proxy keeps its NB3 ID, raw endpoint and request-only model override', async () => {
+    const { settings, requests, providers } = await loadExtension({ respond(url, init) {
+        if (url.includes('/v1beta/models?')) return Response.json({ models: [{ name: 'models/[Vertex]nano-banana-3' }] });
+        if (init.method !== 'POST') return new Response(new Uint8Array([0]), { headers: { 'Content-Type': 'image/png' } });
+        return Response.json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: 'AA==' } }] } }] });
+    } });
+    Object.assign(settings, { apiType: 'gemini', model: 'nano-banana', sendCharAvatar: false, sendUserAvatar: false });
+    const provider = new providers.GeminiProvider();
+    const options = { model: '[Vertex]nano-banana-3', imageSize: '2K' };
+    assert.deepEqual(Array.from(await provider.fetchModels()), [options.model]);
+    const matchedAdditionalRefs = Array.from({ length: 5 }, (_, i) => ({ name: 'ref' + i, imagePath: '/ref' + i + '.png' }));
+    const references = await provider.collectReferences({ providerOptions: options, matchedAdditionalRefs });
+    await provider.generate({ prompt: 'portrait', references, options });
+    const req = requests.at(-1);
+    assert.equal(req.url, 'https://example.test/v1beta/models/%5BVertex%5Dnano-banana-3:generateContent');
+    assert.equal(req.headers.Authorization, 'Bearer test');
+    const body = JSON.parse(req.body);
+    assert.equal(body.contents[0].parts.filter(p => p.inlineData).length, 5);
+    assert.equal(body.generationConfig.imageConfig.imageSize, '2K');
+    assert.equal(settings.model, 'nano-banana');
+    settings.rawEndpoint = true;
+    await provider.generate({ prompt: 'portrait', references: ['AA=='], options });
+    assert.equal(requests.at(-1).url, settings.endpoint);
+    assert.equal(JSON.parse(requests.at(-1).body).contents[0].parts.find(p => p.inlineData).inlineData.data, 'AA==');
+});
+
+test('OpenRouter NB3 uses multimodal content and rejects a saved Gemini-only 8K size', async () => {
+    const { settings, requests, providers } = await loadExtension({ respond() {
+        return Response.json({ choices: [{ message: { images: [{ image_url: { url: 'data:image/png;base64,AA==' } }] } }] });
+    } });
+    Object.assign(settings, {
+        apiType: 'openrouter', endpoint: 'https://openrouter.ai/api/v1', model: 'gemini-nano-banana-3',
+        imageSize: '8K', aspectRatio: '4:1',
+    });
+    const provider = new providers.OpenRouterProvider();
+    const references = Array(16).fill('data:image/webp;base64,AA==');
+    await provider.generate({ prompt: 'forest', references });
+    const body = JSON.parse(requests.at(-1).body);
+    assert.equal(body.model, 'google/gemini-nano-banana-3');
+    assert.deepEqual(body.modalities, ['image', 'text']);
+    assert.deepEqual(body.image_config, { aspect_ratio: '4:1', image_size: '1K' });
+    const refs = body.messages[0].content.filter(p => p.type === 'image_url');
+    assert.equal(refs.length, 14);
+    assert.ok(refs.every(p => p.image_url.url === references[0]));
+    await provider.generate({ prompt: 'forest', options: { imageSize: '4K' } });
+    const noRefs = JSON.parse(requests.at(-1).body);
+    assert.equal(noRefs.image_config.image_size, '4K');
+    assert.equal(typeof noRefs.messages[0].content, 'string');
+});
+
+test('Naistera resolves NB3 by catalog ID and respects its references flag', async () => {
+    const { settings, requests, providers, parser } = await loadExtension({ respond(url, init) {
+        if (url.endsWith('/api/models')) return Response.json({ models: [{ id: 'nano-banana-3', name: 'Nano Banana 3', references: true }] });
+        if (init.method === 'POST') return Response.json({ data_url: 'data:image/png;base64,AA==' });
+        return new Response(new Uint8Array([0]), { headers: { 'Content-Type': 'image/png' } });
+    } });
+    settings.naisteraModel = 'gemini-nano-banana-3';
+    const provider = new providers.NaisteraProvider();
+    setReferences(settings, [{ name: 'Zach', imagePath: '/ref.png', description: 'braid' }]);
+    const matchedAdditionalRefs = parser.getMatchedAdditionalReferences('Zach and a cat');
+    const references = await provider.collectReferences({ matchedAdditionalRefs });
+    await provider.generate({ prompt: 'Zach and a cat', references, options: { matchedAdditionalRefs, characterDescriptionPromptBlock: '' } });
+    const body = JSON.parse(requests.at(-1).body);
+    assert.equal(body.model, 'nano-banana-3');
+    assert.equal(body.reference_objects[0].image, 'data:image/png;base64,AA==');
+    assert.equal(body.reference_objects.length, 1);
+    provider.modelCatalog.set('nano-banana-3', { references: false });
+    assert.equal((await provider.collectReferences({ matchedAdditionalRefs })).length, 0);
+});
+
+test('NB3 keeps request-owned settings and never copies encoded references into persisted settings', async () => {
+    const { tavern, settings, requests, providers } = await loadExtension({ respond(url, init) {
+        if (init.method === 'POST') return Response.json({ candidates: [{ content: { parts: [
+            { inlineData: { mimeType: 'image/png', data: 'AA==' } },
+        ] } }] });
+        return new Response(new Uint8Array(1024), { headers: { 'Content-Type': 'image/jpeg' } });
+    } });
+    const owned = structuredClone(settings);
+    Object.assign(owned, {
+        apiType: 'gemini', model: 'gemini-nano-banana-3', endpoint: 'https://request.test', apiKey: 'request-key',
+        imageSize: '4K', sendCharAvatar: false, sendUserAvatar: false, imageContextEnabled: false,
+    });
+    Object.assign(settings, { apiType: 'openai', model: 'gpt-image-1', endpoint: 'https://changed.test', apiKey: 'changed-key' });
+    const persistedBefore = JSON.stringify(tavern.extensionSettings);
+    const provider = new providers.GeminiProvider();
+    const matchedAdditionalRefs = Array.from({ length: 16 }, (_, i) => ({ name: 'ref' + i, imagePath: '/ref' + i + '.jpg' }));
+    const references = await provider.collectReferences({ settings: owned, matchedAdditionalRefs });
+    assert.equal(references.length, 14);
+    await provider.generate({ prompt: 'portrait', references, settings: owned });
+    const request = requests.at(-1), body = JSON.parse(request.body);
+    assert.equal(request.url, 'https://request.test/v1beta/models/gemini-nano-banana-3:generateContent');
+    assert.equal(request.headers.Authorization, 'Bearer request-key');
+    assert.equal(body.generationConfig.imageConfig.imageSize, '4K');
+    assert.ok(body.contents[0].parts.filter(p => p.inlineData).every(p => p.inlineData.mimeType === 'image/jpeg'));
+    assert.equal(JSON.stringify(tavern.extensionSettings), persistedBefore);
+    assert.equal(persistedBefore.includes(';base64,'), false);
 });
 
 test('Naistera sends matching images and descriptions in the HTTP request', async () => {

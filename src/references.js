@@ -1,12 +1,4 @@
-/**
- * Работа с референсными изображениями:
- *   - аватары персонажа и пользователя (base64/dataUrl);
- *   - виджет выбора user avatar (двойной dropdown для Gemini и Naistera);
- *   - «Additional references» (ручной список триггер-имя → картинка);
- *   - контекстные картинки из прошлых сообщений (для image-to-image цепочек).
- *
- * Зависит от settings.js, utils.js, parser.js (для извлечения URL из messages).
- */
+/** Character/persona reference libraries, context images and additional-reference views. */
 
 import {
     getSettings,
@@ -14,7 +6,6 @@ import {
     getActiveLorebookReferences,
     getMatchingLorebooks,
     ensureLorebooks,
-    createLorebook,
     normalizeImageContextCount,
     normalizeGroupName,
     MAX_ADDITIONAL_REFERENCES,
@@ -22,7 +13,6 @@ import {
 import {
     imageUrlToBase64,
     imageUrlToDataUrl,
-    saveImageToFile,
     normalizeStoredImagePath,
     sanitizeForHtml,
 } from './utils.js';
@@ -32,6 +22,12 @@ import {
     filterPromptReferences,
 } from './parser.js';
 import { t } from './i18n.js';
+import { normalizeReferenceUrlList, getReferenceNameFromUrl, downloadReferenceImageFromUrl } from './referenceTransfer.js';
+export {
+    normalizeReferenceUrlList, getReferenceNameFromUrl, downloadReferenceImageFromUrl, buildLorebookExportJson,
+    lorebookFileNameFromTitle, parseLorebookJson, importLorebookFromPayload, importLorebookFromUrl,
+    importLorebookFromFile, triggerBrowserDownload,
+} from './referenceTransfer.js';
 
 // ----- Module state -----
 
@@ -41,9 +37,8 @@ const PERSONAS_MODULE_PATHS = Object.freeze([
 ]);
 
 let personasModulePromise = null;
-let cachedUserAvatars = [];
 const temporaryPrimaryReferenceIds = new Map();
-const MAX_CHARACTER_GENERATIONS = 48;
+const normalizedEntries = new WeakSet();
 
 function makeCharacterLibraryItemId(prefix) {
     return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -82,8 +77,7 @@ function normalizeCharacterLibraryEntry(raw) {
         appearanceItems: (Array.isArray(raw?.appearanceItems) ? raw.appearanceItems : []).map(normalizeCharacterAppearanceItem),
         generations: (Array.isArray(raw?.generations) ? raw.generations : [])
             .map(normalizeCharacterGeneration)
-            .filter(Boolean)
-            .slice(0, MAX_CHARACTER_GENERATIONS),
+            .filter(Boolean),
     };
 }
 
@@ -162,6 +156,18 @@ export function getReferenceSource(ref) {
     return '';
 }
 
+export function buildAvatarReferencePromptBlock(references = [], settings = getSettings()) {
+    if (settings.sendRefDescriptions === false) return '';
+    const lines = references.map((ref, index) => {
+        const source = getReferenceSource(ref);
+        const description = getReferenceDescription(ref);
+        if (!['char', 'user'].includes(source) || !description) return '';
+        const label = source === 'char' ? '{{char}} avatar' : '{{user}} avatar';
+        return `- Reference ${index + 1} (${label}): ${description}`;
+    }).filter(Boolean);
+    return lines.length ? `Character reference descriptions:\n${lines.join('\n')}` : '';
+}
+
 export function getCurrentCharacterReferenceKey() {
     try {
         const context = SillyTavern.getContext();
@@ -175,15 +181,20 @@ export function getCurrentCharacterReferenceKey() {
     }
 }
 
+export async function getActivePersonaReferenceKey() {
+    try {
+        const personasModule = await loadPersonasModule();
+        return getUserReferenceKeyForAvatar(personasModule?.user_avatar);
+    } catch (_error) {
+        return 'no-user-avatar';
+    }
+}
+
 export async function getCurrentUserReferenceKey(settings = getSettings()) {
+    // Generation may use a manual image; the library follows Tavern's persona.
     if (settings.useActiveUserPersonaAvatar) {
-        try {
-            const personasModule = await loadPersonasModule();
-            const activeAvatarId = String(personasModule?.user_avatar || '').trim();
-            if (activeAvatarId) return getUserReferenceKeyForAvatar(activeAvatarId);
-        } catch (_error) {
-            // Fall back to selected avatar below.
-        }
+        const key = await getActivePersonaReferenceKey();
+        if (key !== 'no-user-avatar') return key;
     }
     const avatarFile = String(settings.userAvatarFile || '').trim();
     return getUserReferenceKeyForAvatar(avatarFile);
@@ -195,10 +206,13 @@ export function getCharacterLibraryEntry(kind, key, settings = getSettings(), { 
     const normalizedKey = String(key || '').trim();
     if (!normalizedKey) return null;
     if (!bucket[normalizedKey] && create) {
-        bucket[normalizedKey] = normalizeCharacterLibraryEntry({});
+        bucket[normalizedKey] = {};
     }
     if (!bucket[normalizedKey]) return null;
-    bucket[normalizedKey] = normalizeCharacterLibraryEntry(bucket[normalizedKey]);
+    if (!normalizedEntries.has(bucket[normalizedKey])) {
+        bucket[normalizedKey] = normalizeCharacterLibraryEntry(bucket[normalizedKey]);
+        normalizedEntries.add(bucket[normalizedKey]);
+    }
     return bucket[normalizedKey];
 }
 
@@ -275,9 +289,8 @@ export function setTemporaryCharacterPrimary(kind, key, itemId, settings = getSe
     return item;
 }
 
-export function recordCharacterGeneration(imagePath, prompt = '', settings = getSettings()) {
+export function recordCharacterGeneration(imagePath, prompt = '', settings = getSettings(), key = getCurrentCharacterReferenceKey()) {
     const normalizedPath = normalizeStoredImagePath(imagePath);
-    const key = getCurrentCharacterReferenceKey();
     if (!normalizedPath || key === 'no-character') return null;
     const entry = getCharacterLibraryEntry('char', key, settings);
     const generation = {
@@ -289,7 +302,7 @@ export function recordCharacterGeneration(imagePath, prompt = '', settings = get
     entry.generations = [
         generation,
         ...entry.generations.filter((item) => item.imagePath !== normalizedPath),
-    ].slice(0, MAX_CHARACTER_GENERATIONS);
+    ];
     saveSettings();
     return generation;
 }
@@ -307,21 +320,9 @@ export function syncCharacterGenerationHistory(key, imagePaths, settings = getSe
             imagePath,
             prompt: '',
             createdAt: Date.now() - index,
-        })
-        .slice(0, MAX_CHARACTER_GENERATIONS);
+        });
     saveSettings();
     return entry.generations;
-}
-
-export function removeCharacterGeneration(key, generationId, settings = getSettings()) {
-    const entry = getCharacterLibraryEntry('char', key, settings, { create: false });
-    const normalizedId = String(generationId || '').trim();
-    if (!entry || !normalizedId) return null;
-    const generation = entry.generations.find((item) => item.id === normalizedId) || null;
-    if (!generation) return null;
-    entry.generations = entry.generations.filter((item) => item.id !== normalizedId);
-    saveSettings();
-    return generation;
 }
 
 export function getCharacterLibraryDescription(kind, key, settings = getSettings()) {
@@ -338,6 +339,7 @@ export async function buildCharacterDescriptionPromptBlock({
     includeUser = false,
     references = [],
     mode = 'as-is',
+    referenceContext = null,
 } = {}, settings = getSettings()) {
     if (settings.sendRefDescriptions === false || mode === 'none') return '';
 
@@ -349,12 +351,12 @@ export async function buildCharacterDescriptionPromptBlock({
     let userDescription = '';
 
     if (includeChar && (includeSentSources || !sentSources.has('char'))) {
-        const key = getCurrentCharacterReferenceKey();
+        const key = referenceContext?.charKey || getCurrentCharacterReferenceKey();
         charDescription = getCharacterLibraryDescription('char', key, settings);
     }
 
     if (includeUser && (includeSentSources || !sentSources.has('user'))) {
-        const key = await getCurrentUserReferenceKey(settings);
+        const key = referenceContext?.userKey || await getCurrentUserReferenceKey(settings);
         userDescription = getCharacterLibraryDescription('user', key, settings);
     }
 
@@ -392,187 +394,16 @@ export async function loadPersonasModule() {
     return await personasModulePromise;
 }
 
-// ----- Fetch user avatars from ST -----
-
-export async function fetchUserAvatars() {
-    try {
-        const context = SillyTavern.getContext();
-        const response = await fetch('/api/avatars/get', {
-            method: 'POST',
-            headers: context.getRequestHeaders(),
-        });
-
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
-        }
-
-        const payload = await response.json();
-        const avatars = Array.isArray(payload)
-            ? payload
-            : Array.isArray(payload?.avatars)
-                ? payload.avatars
-                : Array.isArray(payload?.files)
-                    ? payload.files
-                    : [];
-
-        cachedUserAvatars = avatars
-            .map((avatar) => String(avatar || '').trim())
-            .filter(Boolean);
-
-        return cachedUserAvatars;
-    } catch (error) {
-        console.error('[IIG] Failed to fetch user avatars:', error);
-        return [];
-    }
-}
-
-export function getCachedUserAvatars() {
-    return [...cachedUserAvatars];
-}
-
-// ----- Avatar dropdown widget (двойной: Gemini + Naistera) -----
-
-export function getUserAvatarSelects() {
-    return ['iig_user_avatar_file', 'iig_naistera_user_avatar_file']
-        .map((id) => document.getElementById(id))
-        .filter(Boolean);
-}
-
-export function getUserAvatarDropdownConfigs() {
-    return [
-        {
-            rootId: 'iig_user_avatar_dropdown',
-            selectedId: 'iig_user_avatar_dropdown_selected',
-            listId: 'iig_user_avatar_dropdown_list',
-            refreshId: 'iig_refresh_avatars',
-        },
-        {
-            rootId: 'iig_naistera_user_avatar_dropdown',
-            selectedId: 'iig_naistera_user_avatar_dropdown_selected',
-            listId: 'iig_naistera_user_avatar_dropdown_list',
-            refreshId: 'iig_naistera_refresh_avatars',
-        },
-    ].filter((config) => document.getElementById(config.selectedId));
-}
-
-export function buildUserAvatarSelectedHtml(avatarFile) {
-    return avatarFile
-        ? `<img class="iig-dropdown-thumb" src="/User Avatars/${encodeURIComponent(avatarFile)}" alt="" onerror="this.style.display='none'">
-           <span class="iig-dropdown-text">${sanitizeForHtml(avatarFile)}</span>
-           <span class="iig-dropdown-arrow fa-solid fa-chevron-down"></span>`
-        : `<div class="iig-dropdown-placeholder"><i class="fa-solid fa-user"></i></div>
-           <span class="iig-dropdown-text">Выберите аватар</span>
-           <span class="iig-dropdown-arrow fa-solid fa-chevron-down"></span>`;
-}
-
-export function closeUserAvatarDropdowns() {
-    for (const { rootId } of getUserAvatarDropdownConfigs()) {
-        document.getElementById(rootId)?.classList.remove('open');
-    }
-}
-
-export function renderUserAvatarDropdownList(listElement, avatars, selectedAvatar) {
-    if (!listElement) {
-        return;
-    }
-
-    listElement.innerHTML = '';
-
-    for (const avatarFile of avatars) {
-        const item = document.createElement('div');
-        item.className = `iig-avatar-dropdown-item ${selectedAvatar === avatarFile ? 'selected' : ''}`;
-        item.dataset.value = avatarFile;
-        item.innerHTML = `
-            <img class="iig-item-thumb" src="/User Avatars/${encodeURIComponent(avatarFile)}" alt="${sanitizeForHtml(avatarFile)}" loading="lazy" onerror="this.style.display='none'">
-            <span class="iig-item-name">${sanitizeForHtml(avatarFile)}</span>`;
-        item.addEventListener('click', () => {
-            const settings = getSettings();
-            settings.userAvatarFile = avatarFile;
-            saveSettings();
-            syncUserAvatarSelection(avatarFile);
-        });
-        listElement.appendChild(item);
-    }
-}
-
-export function getActivePersonaAvatarCheckboxes() {
-    return ['iig_use_active_persona_avatar', 'iig_naistera_use_active_persona_avatar']
-        .map((id) => document.getElementById(id))
-        .filter(Boolean);
-}
-
-export function syncActivePersonaAvatarMode(enabled) {
-    for (const checkbox of getActivePersonaAvatarCheckboxes()) {
-        checkbox.checked = Boolean(enabled);
-    }
-}
-
-export function syncUserAvatarSelection(selectedAvatar) {
-    for (const select of getUserAvatarSelects()) {
-        if (selectedAvatar && !Array.from(select.options).some((option) => option.value === selectedAvatar)) {
-            const option = document.createElement('option');
-            option.value = selectedAvatar;
-            option.textContent = selectedAvatar;
-            select.appendChild(option);
-        }
-        select.value = selectedAvatar || '';
-    }
-
-    for (const config of getUserAvatarDropdownConfigs()) {
-        const selectedElement = document.getElementById(config.selectedId);
-        const listElement = document.getElementById(config.listId);
-        if (selectedElement) {
-            selectedElement.innerHTML = buildUserAvatarSelectedHtml(selectedAvatar);
-        }
-        if (listElement) {
-            renderUserAvatarDropdownList(listElement, cachedUserAvatars, selectedAvatar);
-        }
-    }
-
-    closeUserAvatarDropdowns();
-}
-
-export function populateUserAvatarSelects(avatars, selectedAvatar) {
-    for (const select of getUserAvatarSelects()) {
-        select.innerHTML = '<option value="">-- Не выбран --</option>';
-
-        for (const avatar of avatars) {
-            const option = document.createElement('option');
-            option.value = avatar;
-            option.textContent = avatar;
-            select.appendChild(option);
-        }
-    }
-
-    for (const config of getUserAvatarDropdownConfigs()) {
-        const listElement = document.getElementById(config.listId);
-        renderUserAvatarDropdownList(listElement, avatars, selectedAvatar);
-    }
-
-    syncUserAvatarSelection(selectedAvatar);
-}
-
-export async function refreshUserAvatarSelects() {
-    const avatars = await fetchUserAvatars();
-    populateUserAvatarSelects(avatars, getSettings().userAvatarFile);
-    return avatars;
-}
-
-export function buildUserAvatarDropdownControl(prefix, selectedAvatar) {
-    return `
-        <div id="${prefix}_dropdown" class="iig-avatar-dropdown">
-            <div id="${prefix}_dropdown_selected" class="iig-avatar-dropdown-selected">
-                ${buildUserAvatarSelectedHtml(selectedAvatar)}
-            </div>
-            <div id="${prefix}_dropdown_list" class="iig-avatar-dropdown-list"></div>
-        </div>
-    `;
-}
+export {
+    fetchUserAvatars, getCachedUserAvatars, getUserAvatarDropdownConfigs,
+    buildUserAvatarSelectedHtml, closeUserAvatarDropdowns, renderUserAvatarDropdownList,
+    getActivePersonaAvatarCheckboxes, syncActivePersonaAvatarMode, syncUserAvatarSelection,
+    refreshUserAvatarSelects, buildUserAvatarDropdownControl,
+} from './avatarPicker.js';
 
 // ----- User avatar URL resolver (persona + selected file) -----
 
-export async function getSelectedUserAvatarUrl() {
-    const settings = getSettings();
+export async function getSelectedUserAvatarUrl(settings = getSettings()) {
 
     if (settings.useActiveUserPersonaAvatar) {
         try {
@@ -630,26 +461,49 @@ async function getCurrentCharacterAvatarUrl() {
     }
 }
 
-export async function collectCharacterLibraryReferences(kind, format, settings = getSettings()) {
+export async function captureReferenceContext(settings, messageId) {
+    const charKey = getCurrentCharacterReferenceKey();
+    const charAvatar = getCurrentCharacterAvatarUrl();
+    const contextUrls = settings.imageContextEnabled
+        ? getPreviousGeneratedImageUrls(messageId, settings.imageContextCount, settings) : [];
+    const [charAvatarUrl, userKey, userAvatarUrl] = await Promise.all([
+        charAvatar, getCurrentUserReferenceKey(settings), getSelectedUserAvatarUrl(settings),
+    ]);
+    return {
+        charKey, charAvatarUrl, userKey, userAvatarUrl, contextUrls,
+        temporaryPrimary: {
+            char: getTemporaryCharacterPrimary('char', charKey, settings),
+            user: getTemporaryCharacterPrimary('user', userKey, settings),
+        },
+    };
+}
+
+export async function* iterateCharacterLibraryReferences(kind, format, settings = getSettings(), referenceContext = null, requestOptions = {}) {
     const isUser = kind === 'user';
-    const key = isUser ? await getCurrentUserReferenceKey(settings) : getCurrentCharacterReferenceKey();
+    const key = referenceContext
+        ? referenceContext[isUser ? 'userKey' : 'charKey']
+        : isUser ? await getCurrentUserReferenceKey(settings) : getCurrentCharacterReferenceKey();
     const entry = getCharacterLibraryEntry(kind, key, settings, { create: false });
     const convert = format === 'dataUrl' ? imageUrlToDataUrl : imageUrlToBase64;
-    const baseAvatarUrl = isUser ? await getSelectedUserAvatarUrl() : await getCurrentCharacterAvatarUrl();
+    const baseAvatarUrl = referenceContext
+        ? referenceContext[isUser ? 'userAvatarUrl' : 'charAvatarUrl']
+        : isUser ? await getSelectedUserAvatarUrl(settings) : await getCurrentCharacterAvatarUrl();
     const source = isUser ? 'user' : 'char';
-    const results = [];
+    let hasReference = false;
     const sharedDescription = getCharacterLibraryDescription(kind, key, settings);
     const appearanceDescription = getCharacterAppearanceTextDescription(entry);
-    const temporaryPrimary = getTemporaryCharacterPrimary(kind, key, settings);
+    const temporaryPrimary = referenceContext
+        ? referenceContext.temporaryPrimary[kind] : getTemporaryCharacterPrimary(kind, key, settings);
 
     if (temporaryPrimary) {
-        const image = await convert(normalizeStoredImagePath(temporaryPrimary.imagePath));
+        const image = await convert(normalizeStoredImagePath(temporaryPrimary.imagePath), requestOptions);
         if (image) {
-            results.push(makeReferenceObject(
+            yield makeReferenceObject(
                 image,
                 `${appearanceDescription} ${temporaryPrimary.description}`.trim(),
                 source,
-            ));
+            );
+            hasReference = true;
         }
     }
 
@@ -657,13 +511,14 @@ export async function collectCharacterLibraryReferences(kind, format, settings =
     if (primary.enabled !== false) {
         const primaryPath = normalizeStoredImagePath(primary.imagePath) || baseAvatarUrl;
         if (primaryPath) {
-            const image = await convert(primaryPath);
+            const image = await convert(primaryPath, requestOptions);
             if (image) {
-                results.push(makeReferenceObject(
+                yield makeReferenceObject(
                     image,
                     temporaryPrimary ? primary.description : sharedDescription,
                     source,
-                ));
+                );
+                hasReference = true;
             }
         }
     }
@@ -673,27 +528,26 @@ export async function collectCharacterLibraryReferences(kind, format, settings =
         if (item.id === temporaryPrimary?.id) continue;
         const imagePath = normalizeStoredImagePath(item.imagePath);
         if (!imagePath) continue;
-        const image = await convert(imagePath);
+        const image = await convert(imagePath, requestOptions);
         if (image) {
-            const description = results.length === 0 && sharedDescription
+            const description = !hasReference && sharedDescription
                 ? `${sharedDescription} ${item.description}`.trim()
                 : item.description;
-            results.push(makeReferenceObject(image, description, source));
+            yield makeReferenceObject(image, description, source);
+            hasReference = true;
         }
     }
 
-    return results;
 }
 
 // ----- Previous-message context images -----
 
-export function getPreviousGeneratedImageUrls(messageId, requestedCount) {
+export function getPreviousGeneratedImageUrls(messageId, requestedCount, settings = getSettings()) {
     const count = normalizeImageContextCount(requestedCount);
     if (!Number.isInteger(messageId) || messageId <= 0) {
         return [];
     }
 
-    const settings = getSettings();
     const context = SillyTavern.getContext();
     const chat = Array.isArray(context?.chat) ? context.chat : [];
     const urls = [];
@@ -722,14 +576,16 @@ export function getPreviousGeneratedImageUrls(messageId, requestedCount) {
     return urls;
 }
 
-export async function collectPreviousContextReferences(messageId, format, requestedCount) {
-    const urls = getPreviousGeneratedImageUrls(messageId, requestedCount);
+export async function collectPreviousContextReferences(messageId, format, requestedCount, referenceContext = null, requestOptions = {}) {
+    const urls = referenceContext
+        ? referenceContext.contextUrls.slice(0, requestedCount)
+        : getPreviousGeneratedImageUrls(messageId, requestedCount);
     if (urls.length === 0) {
         return [];
     }
 
     const convert = format === 'dataUrl' ? imageUrlToDataUrl : imageUrlToBase64;
-    const converted = await Promise.all(urls.map((url) => convert(url)));
+    const converted = await Promise.all(urls.map((url) => convert(url, requestOptions)));
     return converted.filter(Boolean);
 }
 
@@ -1100,51 +956,6 @@ export function buildReferenceImportModalHtml() {
     `;
 }
 
-export function normalizeReferenceUrlList(rawValue) {
-    return String(rawValue || '')
-        .split(/\r?\n+/)
-        .map((item) => item.trim())
-        .filter(Boolean);
-}
-
-export function getReferenceNameFromUrl(url, fallbackIndex = 0) {
-    try {
-        const parsed = new URL(url, window.location.href);
-        const pathname = parsed.pathname || '';
-        const fileName = decodeURIComponent(pathname.split('/').filter(Boolean).pop() || '').trim();
-        if (fileName) {
-            return fileName;
-        }
-    } catch (_error) {
-        // ignore and fallback
-    }
-    return `reference-${fallbackIndex + 1}`;
-}
-
-/**
- * Скачивает одну картинку с URL и сохраняет её через `saveImageToFile`,
- * возвращая относительный путь на сервере ST. Бросает Error если URL
- * недоступен / не является картинкой.
- *
- * @param {string} url
- * @param {{ mode?: string, refIndex?: number, refName?: string }} [meta]
- * @returns {Promise<string>} нормализованный imagePath
- */
-export async function downloadReferenceImageFromUrl(url, meta = {}) {
-    const trimmed = String(url || '').trim();
-    if (!trimmed) throw new Error(t`Add at least one URL`);
-
-    const dataUrl = await imageUrlToDataUrl(trimmed);
-    if (!dataUrl) throw new Error(t`Failed to load image: ${trimmed}`);
-
-    const savedPath = await saveImageToFile(dataUrl, {
-        mode: meta.mode || 'additional-reference-import',
-        sourceUrl: trimmed,
-        refIndex: Number.isFinite(meta.refIndex) ? meta.refIndex : 0,
-        refName: String(meta.refName || getReferenceNameFromUrl(trimmed, meta.refIndex || 0)),
-    });
-    return normalizeStoredImagePath(savedPath);
-}
 
 export async function importAdditionalReferencesFromUrls(rawValue) {
     const settings = getSettings();
@@ -1192,194 +1003,6 @@ export async function importAdditionalReferencesFromUrls(rawValue) {
     };
 }
 
-// ----- Lorebook JSON export / import -----
-
-/**
- * Формат JSON-экспорта лорбука, v1.
- *
- * Из ref-записи исключаются:
- *   - `id` — пересоздаётся при импорте (иначе конфликт с чужими лорбуками);
- *   - `imagePath` — локальный путь на машине экспортёра, бесполезен на чужой;
- *   - сама картинка (base64) — не включается, чтобы файл оставался лёгким
- *     и можно было делиться публично без утечек.
- *
- * Вместо них добавляется пустое поле `imageUrl: ''` — юзер вручную вставляет
- * прямые ссылки на картинки, чтобы получатель при импорте смог их скачать.
- */
-export function buildLorebookExportJson(lorebook) {
-    const refs = Array.isArray(lorebook?.refs) ? lorebook.refs : [];
-    return {
-        kind: 'iig-lorebook',
-        version: 1,
-        name: String(lorebook?.name || 'Lorebook'),
-        refs: refs.map((ref) => ({
-            name: String(ref?.name || ''),
-            description: String(ref?.description || ''),
-            matchMode: ref?.matchMode === 'always' ? 'always' : 'match',
-            enabled: ref?.enabled !== false,
-            group: String(ref?.group || ''),
-            priority: Number.isFinite(ref?.priority) ? ref.priority : 0,
-            useRegex: ref?.useRegex === true,
-            secondaryKeys: String(ref?.secondaryKeys || ''),
-            imageUrl: '',
-        })),
-    };
-}
-
-/**
- * Нормализует имя лорбука в имя файла. Убирает запрещённые символы,
- * схлопывает пробелы в underscore'ы, обрезает до 64 символов.
- */
-export function lorebookFileNameFromTitle(title) {
-    const base = String(title || 'lorebook')
-        .normalize('NFKD')
-        .replace(/[^\w\s.-]+/g, '')
-        .trim()
-        .replace(/\s+/g, '_')
-        .slice(0, 64) || 'lorebook';
-    return `${base}.iig.json`;
-}
-
-/**
- * Парсит и валидирует JSON-содержимое файла лорбука. Возвращает нормализованный
- * payload `{ kind, version, name, refs }`. Бросает Error с понятным
- * сообщением если формат не подходит.
- */
-export function parseLorebookJson(rawText) {
-    let payload;
-    try {
-        payload = JSON.parse(String(rawText || ''));
-    } catch (e) {
-        throw new Error(t`File is not valid JSON: ${e.message || e}`);
-    }
-    if (!payload || typeof payload !== 'object') {
-        throw new Error(t`Invalid lorebook: top-level must be an object`);
-    }
-    if (payload.kind !== 'iig-lorebook') {
-        throw new Error(t`Invalid lorebook: "kind" field must be "iig-lorebook"`);
-    }
-    if (payload.version !== 1) {
-        throw new Error(t`Unsupported lorebook version: ${payload.version}`);
-    }
-    if (!Array.isArray(payload.refs)) {
-        throw new Error(t`Invalid lorebook: "refs" must be an array`);
-    }
-    return {
-        kind: 'iig-lorebook',
-        version: 1,
-        name: String(payload.name || 'Imported lorebook'),
-        refs: payload.refs,
-    };
-}
-
-/**
- * Создаёт новый лорбук из провалидированного payload и скачивает картинки
- * для refs с непустым `imageUrl`. Возвращает статистику импорта.
- *
- * @param {{ name: string, refs: Array }} payload
- * @param {{ sourceUrl?: string }} [meta]
- * @returns {Promise<{ lorebookId: string, refsCount: number, imagesDownloaded: number, imagesFailed: number }>}
- */
-export async function importLorebookFromPayload(payload, meta = {}) {
-    const settings = getSettings();
-    const newLorebook = createLorebook(payload.name, settings);
-    newLorebook.meta = {
-        sourceUrl: String(meta.sourceUrl || '').trim(),
-        importedAt: Date.now(),
-        version: 1,
-    };
-
-    let imagesDownloaded = 0;
-    let imagesFailed = 0;
-
-    for (let index = 0; index < payload.refs.length; index++) {
-        const raw = payload.refs[index];
-        const ref = {
-            name: String(raw?.name || '').trim(),
-            description: String(raw?.description || '').trim(),
-            imagePath: '',
-            matchMode: raw?.matchMode === 'always' ? 'always' : 'match',
-            enabled: raw?.enabled !== false,
-            group: String(raw?.group || '').trim(),
-            priority: Number.parseInt(String(raw?.priority ?? 0), 10) || 0,
-            useRegex: raw?.useRegex === true,
-            secondaryKeys: String(raw?.secondaryKeys || ''),
-        };
-
-        const imageUrl = String(raw?.imageUrl || '').trim();
-        if (imageUrl) {
-            try {
-                ref.imagePath = await downloadReferenceImageFromUrl(imageUrl, {
-                    mode: 'lorebook-import',
-                    refIndex: index,
-                    refName: ref.name,
-                });
-                imagesDownloaded++;
-            } catch (error) {
-                console.error(`[IIG] Failed to download imageUrl for "${ref.name}":`, error);
-                imagesFailed++;
-            }
-        }
-
-        newLorebook.refs.push(ref);
-    }
-
-    saveSettings();
-    return {
-        lorebookId: newLorebook.id,
-        refsCount: payload.refs.length,
-        imagesDownloaded,
-        imagesFailed,
-    };
-}
-
-/**
- * Fetches JSON-content по URL, парсит, импортирует. Удобная обёртка.
- */
-export async function importLorebookFromUrl(url) {
-    const trimmed = String(url || '').trim();
-    if (!trimmed) throw new Error(t`URL is empty`);
-
-    let response;
-    try {
-        response = await fetch(trimmed);
-    } catch (e) {
-        throw new Error(t`Could not reach URL: ${e.message || e}`);
-    }
-    if (!response.ok) {
-        throw new Error(t`URL returned HTTP ${response.status}`);
-    }
-    const text = await response.text();
-    const payload = parseLorebookJson(text);
-    return importLorebookFromPayload(payload, { sourceUrl: trimmed });
-}
-
-/**
- * Читает File, парсит, импортирует.
- */
-export async function importLorebookFromFile(file) {
-    if (!(file instanceof File)) throw new Error(t`No file selected`);
-    const text = await file.text();
-    const payload = parseLorebookJson(text);
-    return importLorebookFromPayload(payload);
-}
-
-/**
- * Инициирует скачивание текстового содержимого в браузере.
- * Создаёт Blob → анкер → click → cleanup.
- */
-export function triggerBrowserDownload(fileName, content, mimeType = 'application/json') {
-    const blob = new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = fileName;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    // Небольшая задержка чтобы Safari успел забрать blob — потом revoke.
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-}
 
 export function openReferenceImportModal() {
     const modal = document.getElementById('iig_ref_import_modal');

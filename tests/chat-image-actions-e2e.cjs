@@ -16,8 +16,8 @@ const host = `<!doctype html><html><head><meta name="viewport" content="width=de
 </style></head><body><div id="extensions_settings"></div><div id="chat"></div><pre id="notes"></pre><script type="module">
 window.notes=[];window.toastr=Object.fromEntries(['success','error','warning','info'].map(kind=>[kind,(message,title)=>{notes.push({kind,message,title});document.querySelector('#notes').textContent=notes.map(n=>n.kind+': '+n.message).join('\\n');}]));
 const handlers=new Map();window.bus={on(name,fn){const list=handlers.get(name)||[];list.push(fn);handlers.set(name,list);},makeLast(name,fn){this.on(name,fn);},async emit(name,...args){for(const fn of handlers.get(name)||[])await fn(...args);}};
-window.stripAttributes=true;window.failNext=false;window.delay=0;window.requests=[];window.uploads=0;window.saves=0;
-window.context={extensionSettings:{},characters:[],characterId:-1,chat:[],powerUserSettings:{personas:{}},eventSource:bus,event_types:{APP_READY:'ready',CHAT_CHANGED:'chat',CHARACTER_MESSAGE_RENDERED:'rendered',USER_MESSAGE_RENDERED:'user'},getRequestHeaders:()=>({'Content-Type':'application/json'}),saveSettingsDebounced(){},async saveChat(){saves++;},messageFormatting(text){const template=document.createElement('template');template.innerHTML=text;if(stripAttributes)template.content.querySelectorAll('[data-iig-instruction]').forEach(e=>e.removeAttribute('data-iig-instruction'));return template.innerHTML;}};window.SillyTavern={getContext:()=>context};
+window.stripAttributes=true;window.failNext=false;window.delay=0;window.requests=[];window.uploads=0;window.saves=0;window.macros=new Map();
+window.context={extensionSettings:{},characters:[],characterId:-1,chat:[],powerUserSettings:{personas:{}},registerMacro(name,handler){macros.set(name,handler);},eventSource:bus,event_types:{APP_READY:'ready',CHAT_CHANGED:'chat',CHARACTER_MESSAGE_RENDERED:'rendered',USER_MESSAGE_RENDERED:'user'},getRequestHeaders:()=>({'Content-Type':'application/json'}),saveSettingsDebounced(){},async saveChat(){saves++;},messageFormatting(text){const template=document.createElement('template');template.innerHTML=text;if(stripAttributes)template.content.querySelectorAll('[data-iig-instruction]').forEach(e=>e.removeAttribute('data-iig-instruction'));return template.innerHTML;}};window.SillyTavern={getContext:()=>context};
 window.setSource=text=>{context.chat=[{mes:text,is_user:false,name:'Fixture'}];document.querySelector('#chat').innerHTML='<div class="mes" mesid="0"><div class="extraMesButtons"></div><div class="mes_text">'+context.messageFormatting(text)+'</div></div>';};
 setSource(${JSON.stringify(tag(prefix + 'error.svg'))});
 const realFetch=fetch.bind(window);window.fetch=async(url,init={})=>{
@@ -40,7 +40,8 @@ const server = createServer((req,res)=>{
     if(req.url==='/'){body=host;type='text/html';}
     else if(req.url.startsWith('/user/images/')||req.url==='/decoration.png'){body=Buffer.from(png,'base64');type='image/png';}
     else if(req.url==='/scripts/i18n.js')body='export const t=(s,...v)=>String.raw({raw:s},...v);export const translate=s=>s;';
-    else if(req.url==='/scripts/popup.js')body='export class Popup {static show={confirm:async()=>true,input:async()=>null};}';
+    else if(req.url==='/scripts/personas.js')body='export const user_avatar="";';
+    else if(req.url==='/scripts/popup.js')body='export class Popup {static show={confirm:async()=>{await window.confirmHook?.();return window.confirmResult??true;},input:async()=>null};}';
     else if(req.url.startsWith(prefix)){
         const file=path.resolve(root,decodeURIComponent(req.url.split('?')[0].slice(prefix.length)));
         if(!file.startsWith(root+path.sep)){res.writeHead(403).end();return;}
@@ -49,7 +50,8 @@ const server = createServer((req,res)=>{
     }else{res.writeHead(404).end();return;}
     res.writeHead(200,{'Content-Type':type});res.end(body);
 });
-(async()=>{
+module.exports = { server, prefix, png, tag };
+if (require.main === module) (async()=>{
     const engine=process.env.IIG_BROWSER_ENGINE||'chromium';
     const artifacts=path.join(__dirname,'artifacts','chat-image-actions-'+engine);mkdirSync(artifacts,{recursive:true});
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -100,6 +102,45 @@ const server = createServer((req,res)=>{
             assert.equal(await page.locator('#decoration').getAttribute('src'),'/decoration.png');
             await page.locator('.iig-img-download').waitFor();
             checks.push(mode+': message regeneration rebinds stripped attributes without replacing unrelated images');
+
+            for (const fail of [false,true]) {
+                await reset();
+                await source(tag('[IMG:GEN]','new fixture')+tag('[IMG:GEN]','new fixture'));
+                await page.evaluate(async fail=>{failNext=fail;await app.pipeline.processMessageTags(0);},fail);
+                await settled();
+                assert.deepEqual(await page.evaluate(()=>requests.map(r=>r.prompt)),['new fixture','new fixture']);
+                assert.equal(await page.locator('.iig-img-download').count(),fail?1:2);
+                assert.equal(await page.locator('.iig-img-retry').count(),fail?1:0);
+                assert.equal(await page.evaluate(()=>saves),1);
+                checks.push(mode+': new identical tags preserve separate slots and '+(fail?'failed images remain retryable':'successful images are persisted'));
+            }
+
+            for (const action of ['new','single','batch']) {
+                await reset();await source(tag(action==='new'?'[IMG:GEN]':prefix+'error.svg'));
+                await page.evaluate(()=>delay=500);
+                if(action==='new')await page.evaluate(()=>{void app.pipeline.processMessageTags(0);});
+                else await click(action==='single'?'.iig-img-retry':'.iig-regenerate-btn');
+                await page.waitForFunction(()=>requests.length===1);await click('.iig-stop-btn');await settled();
+                assert.equal(await page.locator('.iig-stopped-image').count(),1);
+                assert.ok(await page.evaluate(()=>context.chat[0].mes.includes('stopped.svg')));
+                await page.evaluate(()=>delay=0);await click('.iig-img-retry');await settled();
+                assert.equal(await page.evaluate(()=>requests.length),2);
+                assert.equal(await page.locator('.iig-img-download').count(),1);
+                checks.push(mode+': '+action+' generation stops, persists and retries');
+            }
+
+            await reset();await source('[IMG:GEN:{"prompt":"legacy fixture"}]');
+            await page.evaluate(()=>app.pipeline.processMessageTags(0));await settled();
+            assert.deepEqual(await page.evaluate(()=>requests.map(r=>r.prompt)),['legacy fixture']);
+            assert.equal(await page.locator('.mes_text img').count(),1);
+            checks.push(mode+': supported legacy instructions generate and persist one source tag');
+
+            await reset();await source(tag('/user/images/Fixture/saved.png','saved fixture')+tag('[IMG:GEN]','pending fixture'));
+            await page.evaluate(()=>app.pipeline.processMessageTags(0));await settled();
+            assert.deepEqual(await page.evaluate(()=>requests.map(r=>r.prompt)),['pending fixture']);
+            assert.equal(await page.locator('.mes_text img').first().getAttribute('src'),'/user/images/Fixture/saved.png');
+            assert.equal(await page.locator('.mes_text img').count(),2);
+            checks.push(mode+': new generation preserves an existing image in the same message');
 
             for (const [name, attribute, renderedSrc, prompt = 'fixture scene', sourceFirst = false] of [
                 ['double-quoted raw path', '"/user/images/Fixture Caf\u00e9 #1/iig.png"', null],

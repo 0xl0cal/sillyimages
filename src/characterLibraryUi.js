@@ -2,13 +2,10 @@ import { getSettings, saveSettings } from './settings.js';
 import {
     addCharacterLibraryAppearanceItem,
     deleteCharacterLibraryEntry,
-    downloadReferenceImageFromUrl,
-    fetchUserAvatars,
-    getCachedUserAvatars,
+    getActivePersonaReferenceKey,
     getCharacterLibraryEntry,
     getCharacterReferenceKeyForCharacter,
     getCurrentCharacterReferenceKey,
-    getCurrentUserReferenceKey,
     getTemporaryCharacterPrimary,
     getUserReferenceKeyForAvatar,
     removeCharacterLibraryAppearanceItem,
@@ -16,19 +13,20 @@ import {
     syncCharacterGenerationHistory,
 } from './references.js';
 import {
+    checkFileExists,
     normalizeStoredImagePath,
     listCharacterGenerationPaths,
     readFileAsDataUrl,
     sanitizeForHtml,
     saveImageToFile,
 } from './utils.js';
-import {
-    extractGeneratedImageUrlsFromText,
-    getMessageRenderText,
-} from './parser.js';
+import { getGalleryImageUrls } from './parser.js';
 import { t } from './i18n.js';
+import { downloadReferenceImageFromUrl } from './referenceTransfer.js';
+import { fetchUserAvatars, getCachedUserAvatars } from './avatarPicker.js';
 import { Popup } from '../../../../popup.js';
-import { deleteGenerationImages, planGenerationImageDeletion } from './generationImages.js';
+import { deleteGenerationImages, mapLimited, planGenerationImageDeletion } from './generationImages.js';
+import { observeLibraryImages } from './libraryImages.js';
 
 let selectedKind = 'char';
 let selectedKeys = { char: '', user: '' };
@@ -37,16 +35,25 @@ const boundSections = new WeakSet();
 let contextEventsBound = false;
 let refreshTimer = null;
 let searchRenderTimer = null;
+let libraryRenderRevision = 0;
+let listRenderRevision = 0;
+let editorRenderRevision = 0;
 let lastContextSignature = '';
 let libraryRendered = false;
-let libraryImageObserver = null;
 let generationSelection = { key: '', enabled: false, ids: new Set() };
 let generationOperationBusy = false;
 let generationProgress = '';
 const pendingContextSync = { character: false, user: false };
 
 const MAX_RENDERED_ENTITIES = 80;
-const LIBRARY_IMAGE_ROOT_MARGIN = '320px 0px';
+const entityCatalogs = { char: null, user: null };
+const rowEntities = new WeakMap();
+
+function catalogSignature(activeKey, labels, library) {
+    return JSON.stringify([activeKey, labels, Object.entries(library).map(([key, entry]) => [
+        key, Boolean(entry), String(entry?.displayName || ''),
+    ])]);
+}
 
 function emptyLibraryEntry() {
     return {
@@ -65,9 +72,8 @@ function getContext() {
     }
 }
 
-function getPersonaTitle(avatarFile) {
-    const context = getContext();
-    const configuredName = context?.powerUserSettings?.personas?.[avatarFile];
+function getPersonaTitle(avatarFile, personas) {
+    const configuredName = personas[avatarFile];
     return String(configuredName || avatarFile.replace(/\.[^.]+$/, '') || avatarFile).trim();
 }
 
@@ -76,75 +82,89 @@ function getThumbnailUrl(type, file) {
     return value ? `/thumbnail?type=${encodeURIComponent(type)}&file=${encodeURIComponent(value)}` : '';
 }
 
+function getEntityLibraryMetadata(kind, key, settings) {
+    // Lists need display metadata, not normalized copies of each image history.
+    const bucket = kind === 'user' ? 'users' : 'characters';
+    const entry = settings.characterReferenceLibrary?.[bucket]?.[key];
+    return { displayName: String(entry?.displayName || '').trim(), configured: Boolean(entry) };
+}
+
 function getCharacterEntities(settings = getSettings()) {
     const context = getContext();
     const characters = Array.isArray(context?.characters) ? context.characters : [];
+    const activeKey = getCurrentCharacterReferenceKey();
+    const library = settings.characterReferenceLibrary?.characters || {};
+    const signature = catalogSignature(activeKey, characters.map(character => [character?.name || '', character?.avatar || '']), library);
+    if (entityCatalogs.char?.signature === signature) return entityCatalogs.char.entities;
     const entities = new Map();
     characters.forEach((character, index) => {
         const key = getCharacterReferenceKeyForCharacter(character, index);
-        const libraryEntry = getCharacterLibraryEntry('char', key, settings, { create: false });
+        const { displayName, configured } = getEntityLibraryMetadata('char', key, settings);
         entities.set(key, {
             kind: 'char',
             key,
-            title: libraryEntry?.displayName || String(character?.name || character?.avatar || t`Character`),
+            title: displayName || String(character?.name || character?.avatar || t`Character`),
             fallbackTitle: String(character?.name || character?.avatar || t`Character`),
             avatarUrl: getThumbnailUrl('avatar', character?.avatar),
             generationFolder: String(character?.name || '').trim(),
-            active: key === getCurrentCharacterReferenceKey(),
-            configured: Boolean(libraryEntry),
+            active: key === activeKey,
+            configured,
         });
     });
 
-    const library = settings.characterReferenceLibrary?.characters || {};
     for (const key of Object.keys(library)) {
         if (entities.has(key)) continue;
-        const entry = getCharacterLibraryEntry('char', key, settings, { create: false });
+        const { displayName } = getEntityLibraryMetadata('char', key, settings);
         const fallbackTitle = key.replace(/^(avatar|name|id):/, '') || t`Character`;
         entities.set(key, {
             kind: 'char',
             key,
-            title: entry?.displayName || fallbackTitle,
+            title: displayName || fallbackTitle,
             fallbackTitle,
             avatarUrl: key.startsWith('avatar:') ? getThumbnailUrl('avatar', key.slice('avatar:'.length)) : '',
-            generationFolder: entry?.displayName || fallbackTitle.replace(/\.[^.]+$/, ''),
+            generationFolder: displayName || fallbackTitle.replace(/\.[^.]+$/, ''),
             active: false,
             configured: true,
         });
     }
-    return [...entities.values()].sort((a, b) => a.title.localeCompare(b.title));
+    entityCatalogs.char = { signature, entities: [...entities.values()].sort((a, b) => a.title.localeCompare(b.title)) };
+    return entityCatalogs.char.entities;
 }
 
 async function getUserEntities(settings = getSettings()) {
     let avatars = getCachedUserAvatars();
     if (avatars.length === 0) avatars = await fetchUserAvatars();
-    const activeKey = await getCurrentUserReferenceKey(settings);
+    const activeKey = await getActivePersonaReferenceKey();
+    const library = settings.characterReferenceLibrary?.users || {};
+    const personas = getContext()?.powerUserSettings?.personas || {};
+    const labels = avatars.map(file => [file, getPersonaTitle(file, personas)]);
+    const signature = catalogSignature(activeKey, labels, library);
+    if (entityCatalogs.user?.signature === signature) return entityCatalogs.user.entities;
     const entities = new Map();
-    for (const avatarFile of avatars) {
+    for (const [avatarFile, fallbackTitle] of labels) {
         const key = getUserReferenceKeyForAvatar(avatarFile);
-        const libraryEntry = getCharacterLibraryEntry('user', key, settings, { create: false });
-        const fallbackTitle = getPersonaTitle(avatarFile);
+        const { displayName, configured } = getEntityLibraryMetadata('user', key, settings);
         entities.set(key, {
             kind: 'user',
             key,
-            title: libraryEntry?.displayName || fallbackTitle,
+            title: displayName || fallbackTitle,
             fallbackTitle,
             avatarUrl: getThumbnailUrl('persona', avatarFile),
             generationFolder: '',
             active: key === activeKey,
-            configured: Boolean(libraryEntry),
+            configured,
         });
     }
 
-    const library = settings.characterReferenceLibrary?.users || {};
     for (const key of Object.keys(library)) {
         if (entities.has(key)) continue;
-        const entry = getCharacterLibraryEntry('user', key, settings, { create: false });
+        const { displayName } = getEntityLibraryMetadata('user', key, settings);
         const avatarFile = key.replace(/^avatar:/, '');
-        const fallbackTitle = getPersonaTitle(avatarFile);
+        const fallbackTitle = getPersonaTitle(avatarFile, personas);
         entities.set(key, {
             kind: 'user',
             key,
-            title: entry?.displayName || fallbackTitle,
+            title: displayName || fallbackTitle,
             fallbackTitle,
             avatarUrl: getThumbnailUrl('persona', avatarFile),
             generationFolder: '',
@@ -152,37 +172,12 @@ async function getUserEntities(settings = getSettings()) {
             configured: true,
         });
     }
-    return [...entities.values()].sort((a, b) => a.title.localeCompare(b.title));
+    entityCatalogs.user = { signature, entities: [...entities.values()].sort((a, b) => a.title.localeCompare(b.title)) };
+    return entityCatalogs.user.entities;
 }
 
 async function getEntities(kind = selectedKind, settings = getSettings()) {
     return kind === 'user' ? await getUserEntities(settings) : getCharacterEntities(settings);
-}
-
-function loadLibraryImage(image) {
-    const src = String(image?.getAttribute('data-iig-library-src') || '').trim();
-    if (!src) return;
-    image.src = src;
-    image.removeAttribute('data-iig-library-src');
-}
-
-function observeLibraryImages() {
-    const images = Array.from(document.querySelectorAll('.iig-character-library img[data-iig-library-src]'));
-    if (typeof IntersectionObserver !== 'function') {
-        images.forEach(loadLibraryImage);
-        return;
-    }
-    if (!libraryImageObserver) {
-        libraryImageObserver = new IntersectionObserver((entries) => {
-            entries.forEach((entry) => {
-                if (!entry.isIntersecting) return;
-                loadLibraryImage(entry.target);
-                libraryImageObserver?.unobserve(entry.target);
-            });
-        }, { rootMargin: LIBRARY_IMAGE_ROOT_MARGIN });
-    }
-    libraryImageObserver.disconnect();
-    images.forEach((image) => libraryImageObserver.observe(image));
 }
 
 function buildAvatarHtml(src, fallbackIcon = 'fa-user') {
@@ -190,7 +185,8 @@ function buildAvatarHtml(src, fallbackIcon = 'fa-user') {
     if (!safeSrc) {
         return `<span class="iig-library-avatar-placeholder"><i class="fa-solid ${fallbackIcon}"></i></span>`;
     }
-    return `<img data-iig-library-src="${sanitizeForHtml(safeSrc)}" alt="" loading="lazy" decoding="async" fetchpriority="low">`;
+    const original = safeSrc.startsWith('/thumbnail?') ? '' : `data-iig-full-src="${sanitizeForHtml(safeSrc)}"`;
+    return `<img data-iig-library-src="${sanitizeForHtml(safeSrc)}" ${original} alt="" loading="lazy" decoding="async" fetchpriority="low">`;
 }
 
 function buildEntityOptionHtml(entity, selectedKey) {
@@ -250,7 +246,7 @@ function buildGenerationsHtml(entry, key) {
                 const caption = prompt || t`Generated image`;
                 const imagePath = normalizeStoredImagePath(generation.imagePath);
                 return `<button type="button" class="iig-library-generation-item" data-generation-id="${sanitizeForHtml(generation.id)}" title="${sanitizeForHtml(caption)}" aria-label="${sanitizeForHtml(caption)}">
-                    <img data-iig-library-src="${sanitizeForHtml(imagePath)}" data-iig-full-src="${sanitizeForHtml(imagePath)}" alt="" data-iig-lightbox data-iig-lightbox-caption="${sanitizeForHtml(caption)}" data-iig-generation-key="${sanitizeForHtml(key)}" data-iig-generation-id="${sanitizeForHtml(generation.id)}" loading="lazy" decoding="async" fetchpriority="low">
+                    <img data-iig-library-src="${sanitizeForHtml(imagePath)}" data-iig-full-src="${sanitizeForHtml(imagePath)}" alt="" data-iig-lightbox data-iig-lightbox-caption="${sanitizeForHtml(caption)}" data-iig-generation-key="${sanitizeForHtml(key)}" data-iig-generation-id="${sanitizeForHtml(generation.id)}" decoding="async">
                     <span class="iig-library-generation-check" aria-hidden="true"></span>
                 </button>`;
             }).join('')}
@@ -350,26 +346,87 @@ export function buildCharacterLibraryBodyHtml() {
         </div>`;
 }
 
-async function renderEntityList(settings = getSettings()) {
+async function renderEntityList(settings = getSettings(), providedEntities = null) {
     const host = document.getElementById('iig_library_entities');
     if (!host) return [];
-    const entities = await getEntities(selectedKind, settings);
-    const currentSelection = selectedKeys[selectedKind];
+    const kind = selectedKind;
+    const revision = ++listRenderRevision;
+    const entities = providedEntities || await getEntities(kind, settings);
+    if (revision !== listRenderRevision || kind !== selectedKind) return null;
+    const currentSelection = selectedKeys[kind];
     if (!currentSelection || !entities.some((entity) => entity.key === currentSelection)) {
-        selectedKeys[selectedKind] = entities.find((entity) => entity.active)?.key || entities[0]?.key || '';
+        selectedKeys[kind] = entities.find((entity) => entity.active)?.key || entities[0]?.key || '';
     }
     const query = searchQuery.trim().toLowerCase();
     const matchedEntities = query
         ? entities.filter((entity) => `${entity.title} ${entity.fallbackTitle} ${entity.key}`.toLowerCase().includes(query))
         : entities;
     const visibleEntities = matchedEntities.slice(0, MAX_RENDERED_ENTITIES);
-    const limitNote = matchedEntities.length > visibleEntities.length
-        ? `<div class="iig-library-list-note">${t`Showing ${visibleEntities.length} of ${matchedEntities.length}. Use search to narrow the list.`}</div>`
-        : '';
-    host.innerHTML = visibleEntities.length
-        ? visibleEntities.map((entity) => buildEntityOptionHtml(entity, selectedKeys[selectedKind])).join('') + limitNote
-        : `<div class="iig-library-empty">${selectedKind === 'char' ? t`No characters found.` : t`No personas found.`}</div>`;
-    observeLibraryImages();
+    const note = !visibleEntities.length
+        ? (kind === 'char' ? t`No characters found.` : t`No personas found.`)
+        : matchedEntities.length > visibleEntities.length
+            ? t`Showing ${visibleEntities.length} of ${matchedEntities.length}. Use search to narrow the list.` : '';
+    const keyOf = (kind, key) => `${kind}:${key}`;
+    const rows = new Map(host.firstElementChild?.dataset.libraryKind === kind
+        ? [...host.querySelectorAll('.iig-library-entity')].map(row => [keyOf(row.dataset.libraryKind, row.dataset.libraryKey), row]) : []);
+    const missing = rows.size ? visibleEntities.filter(entity => !rows.has(keyOf(entity.kind, entity.key))) : visibleEntities;
+    if (missing.length && missing.length === visibleEntities.length) {
+        host.innerHTML = visibleEntities.map(entity => buildEntityOptionHtml(entity, selectedKeys[kind]).trim()).join('')
+            + (note ? `<div class="iig-library-list-note">${sanitizeForHtml(note)}</div>` : '');
+        visibleEntities.forEach((entity, index) => rowEntities.set(host.children[index], entity));
+        if (!providedEntities) observeLibraryImages();
+        return entities;
+    }
+    const fresh = new Set();
+    if (missing.length) {
+        const html = missing.map(entity => buildEntityOptionHtml(entity, selectedKeys[kind]).trim()).join('');
+        host.insertAdjacentHTML('beforeend', html);
+        for (const row of host.querySelectorAll('.iig-library-entity')) {
+            const key = keyOf(row.dataset.libraryKind, row.dataset.libraryKey);
+            if (rows.get(key) === row) continue;
+            rows.set(key, row);
+            fresh.add(row);
+        }
+    }
+    const keep = new Set();
+    let cursor = host.firstElementChild;
+    const place = row => {
+        keep.add(row);
+        if (row === cursor) cursor = cursor.nextElementSibling;
+        else host.insertBefore(row, cursor);
+    };
+    for (const entity of visibleEntities) {
+        const row = rows.get(keyOf(entity.kind, entity.key));
+        const selected = entity.key === selectedKeys[kind];
+        if (!fresh.has(row) && row.classList.contains('selected') !== selected) row.classList.toggle('selected', selected);
+        if (fresh.has(row) || rowEntities.get(row) === entity) {
+            rowEntities.set(row, entity);
+            place(row);
+            continue;
+        }
+        const searchable = `${entity.title} ${entity.fallbackTitle} ${entity.key}`.toLowerCase();
+        if (row.dataset.librarySearch !== searchable) row.dataset.librarySearch = searchable;
+        const title = row.querySelector('strong'), status = row.querySelector('small');
+        if (title.textContent !== entity.title) title.textContent = entity.title;
+        const statusText = entity.active ? t`Active` : entity.configured ? t`Configured` : '';
+        if (status.textContent !== statusText) status.textContent = statusText;
+        const avatar = row.querySelector('.iig-library-entity-avatar');
+        if ((avatar.querySelector('img')?.getAttribute('data-iig-library-src') || '') !== normalizeStoredImagePath(entity.avatarUrl)) {
+            avatar.innerHTML = buildAvatarHtml(entity.avatarUrl, entity.kind === 'char' ? 'fa-user-pen' : 'fa-user');
+        }
+        rowEntities.set(row, entity);
+        place(row);
+    }
+    if (note) {
+        const className = visibleEntities.length ? 'iig-library-list-note' : 'iig-library-empty';
+        const element = host.querySelector(`:scope > .${className}`) || document.createElement('div');
+        element.className = className;
+        if (element.textContent !== note) element.textContent = note;
+        place(element);
+    }
+    for (const row of [...host.children]) if (!keep.has(row)) row.remove();
+    // A full render reconciles images after committing its editor as well.
+    if (!providedEntities) observeLibraryImages();
     return entities;
 }
 
@@ -383,10 +440,13 @@ function scheduleSearchRender(settings) {
 async function renderEditor(settings = getSettings(), entities = null) {
     const host = document.getElementById('iig_library_editor_host');
     if (!host) return;
-    const available = entities || await getEntities(selectedKind, settings);
-    const entity = available.find((item) => item.key === selectedKeys[selectedKind]);
+    const kind = selectedKind, key = selectedKeys[kind];
+    const revision = ++editorRenderRevision;
+    const available = entities || await getEntities(kind, settings);
+    if (revision !== editorRenderRevision || kind !== selectedKind || key !== selectedKeys[kind]) return;
+    const entity = available.find((item) => item.kind === kind && item.key === key);
     const entry = entity
-        ? getCharacterLibraryEntry(selectedKind, entity.key, settings, { create: false }) || emptyLibraryEntry()
+        ? getCharacterLibraryEntry(kind, entity.key, settings, { create: false }) || emptyLibraryEntry()
         : emptyLibraryEntry();
     host.innerHTML = buildEditorHtml(entity, entry);
     updateGenerationControls();
@@ -488,14 +548,22 @@ async function deleteLibraryImages(scope, state, settings) {
 }
 
 export async function renderCharacterLibrary(settings = getSettings()) {
+    const kind = selectedKind;
+    const revision = ++libraryRenderRevision;
+    clearTimeout(searchRenderTimer);
     document.querySelectorAll('[data-library-tab]').forEach((tab) => {
         tab.classList.toggle('selected', tab.getAttribute('data-library-tab') === selectedKind);
     });
     const search = document.getElementById('iig_library_search');
     if (search instanceof HTMLInputElement && search.value !== searchQuery) search.value = searchQuery;
-    const entities = await renderEntityList(settings);
+    const entities = await getEntities(kind, settings);
+    if (revision !== libraryRenderRevision || kind !== selectedKind) return;
+    await renderEntityList(settings, entities);
+    if (revision !== libraryRenderRevision || kind !== selectedKind) return;
     await renderEditor(settings, entities);
-    lastContextSignature = await getContextSignature(settings);
+    const signature = await getContextSignature();
+    if (revision !== libraryRenderRevision || kind !== selectedKind) return;
+    lastContextSignature = signature;
     libraryRendered = true;
 }
 
@@ -517,13 +585,29 @@ async function saveUploadedImage(file, meta) {
     return normalizeStoredImagePath(await saveImageToFile(dataUrl, meta));
 }
 
-async function replaceReferenceImage(editorState, target, imagePath) {
+function replaceReferenceImage(editorState, target, imagePath, settings) {
+    // Editors normalize entries during input; resolve the live owner after the upload.
+    const entry = getCharacterLibraryEntry(editorState.kind, editorState.key, settings, { create: false });
+    if (!entry) throw new Error(t`Reference not found`);
+    let preview;
     if (target === 'primary') {
-        editorState.entry.primary.imagePath = imagePath;
-        return;
+        entry.primary.imagePath = imagePath;
+        preview = editorState.editor.querySelector('.iig-library-primary-preview');
+    } else {
+        const item = findById(entry.appearanceItems, target);
+        if (item?.type !== 'image') throw new Error(t`Reference not found`);
+        item.imagePath = imagePath;
+        const row = [...editorState.editor.querySelectorAll('.iig-library-appearance-row')].find(row => row.getAttribute('data-appearance-id') === target);
+        preview = row?.querySelector('.iig-library-appearance-preview');
     }
-    const item = findById(editorState.entry.appearanceItems, target);
-    if (item?.type === 'image') item.imagePath = imagePath;
+    if (document.querySelector('#iig_library_editor_host .iig-library-editor') !== editorState.editor) return;
+    if (preview) preview.innerHTML = buildAvatarHtml(imagePath, 'fa-image');
+    if (target === 'primary') {
+        editorState.editor.querySelector('.iig-library-primary-reset')?.classList.remove('iig-hidden');
+        const avatar = editorState.editor.querySelector('.iig-library-editor-avatar');
+        if (avatar) avatar.innerHTML = buildAvatarHtml(imagePath, 'fa-image');
+    }
+    observeLibraryImages();
 }
 
 async function handleFileUpload(input, settings) {
@@ -540,9 +624,9 @@ async function handleFileUpload(input, settings) {
             entityKey: state.key,
             referenceId: target,
         });
-        await replaceReferenceImage(state, target, path);
+        replaceReferenceImage(state, target, path, settings);
         saveSettings();
-        await renderCharacterLibrary(settings);
+        await renderEntityList(settings);
         toastr.success(t`Reference saved`, t`Image Generation`);
     } catch (error) {
         console.error('[IIG] Failed to save character reference:', error);
@@ -565,9 +649,9 @@ async function handleUrlUpload(target, settings) {
             entityKey: state.key,
             referenceId: target,
         });
-        await replaceReferenceImage(state, target, path);
+        replaceReferenceImage(state, target, path, settings);
         saveSettings();
-        await renderCharacterLibrary(settings);
+        await renderEntityList(settings);
         toastr.success(t`Reference saved`, t`Image Generation`);
     } catch (error) {
         console.error('[IIG] Failed to load character reference:', error);
@@ -585,27 +669,36 @@ async function refreshCharacterGenerations(state, button, settings) {
     button.querySelector('i')?.classList.add('fa-spin');
     try {
         const context = getContext();
-        const folderImagePaths = await listCharacterGenerationPaths(folder);
+        const history = state.entry.generations;
+        const isCurrent = () => getCharacterLibraryEntry('char', state.key, settings, { create: false }) === state.entry
+            && state.entry.generations === history;
+        // Capture chat URLs before I/O; completion may only replace the history it started with.
         const contextChatCandidates = state.key === getCurrentCharacterReferenceKey()
             ? [...new Set([...(Array.isArray(context.chat) ? context.chat : [])]
                 .reverse()
-                .flatMap((message) => extractGeneratedImageUrlsFromText(getMessageRenderText(message, settings)))
+                .flatMap(getGalleryImageUrls)
                 .filter((path) => /\.(?:png|jpe?g|webp|gif)(?:[?#].*)?$/i.test(path)))]
             : [];
-        const contextChatPaths = (await Promise.all(contextChatCandidates.map(async (path) => {
-            try {
-                const imageResponse = await fetch(path, { method: 'HEAD' });
-                return imageResponse.ok ? path : '';
-            } catch (_error) {
-                return '';
-            }
-        }))).filter(Boolean);
+        const folderImagePaths = await listCharacterGenerationPaths(folder);
+        if (!isCurrent()) return;
+        const listed = new Set(folderImagePaths);
+        const contextChatPaths = (await mapLimited(contextChatCandidates, async path =>
+            listed.has(path) || await checkFileExists(path) ? path : ''
+        )).filter(Boolean);
+        if (!isCurrent()) return;
         const generations = syncCharacterGenerationHistory(
             state.key,
             [...contextChatPaths, ...folderImagePaths],
             settings,
         );
-        await renderEditor(settings);
+        const editor = document.querySelector('#iig_library_editor_host .iig-library-editor');
+        if (editor?.dataset.libraryKind === 'char' && editor.dataset.libraryKey === state.key) {
+            const section = editor.querySelector('.iig-library-generations-refresh').closest('.iig-library-editor-section');
+            section.querySelector('.iig-library-section-count').textContent = String(generations.length);
+            section.querySelector('.iig-library-generation-gallery, .iig-library-empty').outerHTML = buildGenerationsHtml(state.entry, state.key);
+            updateGenerationControls();
+            observeLibraryImages();
+        }
         toastr.success(t`Generations found: ${generations.length}`, t`Image Generation`);
     } catch (error) {
         console.error('[IIG] Failed to refresh character generations:', error);
@@ -616,16 +709,14 @@ async function refreshCharacterGenerations(state, button, settings) {
     }
 }
 
-async function getContextSignature(settings = getSettings()) {
+async function getContextSignature() {
     const context = getContext();
     const characters = Array.isArray(context?.characters) ? context.characters : [];
-    const activeUserKey = await getCurrentUserReferenceKey(settings);
+    const activeUserKey = await getActivePersonaReferenceKey();
     return JSON.stringify({
         characterId: context?.characterId ?? null,
         characters: characters.map((character) => [character?.name || '', character?.avatar || '']),
         activeUserKey,
-        userAvatarFile: settings.userAvatarFile || '',
-        useActiveUserPersonaAvatar: Boolean(settings.useActiveUserPersonaAvatar),
     });
 }
 
@@ -636,20 +727,20 @@ async function refreshIfContextChanged(settings = getSettings(), { force = false
         libraryRendered = false;
         return;
     }
-    const signature = await getContextSignature(settings);
+    const signature = await getContextSignature();
     if (!force && signature === lastContextSignature) return;
     const active = document.activeElement;
     if (!force && active instanceof HTMLElement && active.closest('#iig_characters_section')) return;
     await renderCharacterLibrary(settings);
 }
 
-async function syncLibrarySelectionToContext(settings, sync) {
+async function syncLibrarySelectionToContext(sync) {
     if (sync.character) {
         const characterKey = getCurrentCharacterReferenceKey();
         selectedKeys.char = characterKey === 'no-character' ? '' : characterKey;
     }
     if (sync.user) {
-        selectedKeys.user = await getCurrentUserReferenceKey(settings);
+        selectedKeys.user = await getActivePersonaReferenceKey();
     }
 }
 
@@ -665,7 +756,7 @@ function scheduleRefresh(settings = getSettings(), sync = {}) {
         pendingContextSync.character = false;
         pendingContextSync.user = false;
         try {
-            await syncLibrarySelectionToContext(settings, requestedSync);
+            await syncLibrarySelectionToContext(requestedSync);
             await refreshIfContextChanged(settings, {
                 force: (requestedSync.character && selectedKind === 'char')
                     || (requestedSync.user && selectedKind === 'user'),
@@ -701,6 +792,7 @@ export function bindCharacterLibraryEvents(settings = getSettings()) {
     const details = section.closest('details');
 
     details?.addEventListener('toggle', () => {
+        observeLibraryImages({ visibilityOnly: libraryRendered });
         if (details.open && !libraryRendered) {
             renderCharacterLibrary(settings).catch((error) => console.warn('[IIG] Failed to render character library:', error));
         }

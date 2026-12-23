@@ -3,9 +3,10 @@
  */
 
 import { t } from './i18n.js';
-import { removeCharacterGeneration } from './references.js';
+import { planGenerationImageDeletion, deleteGenerationImages } from './generationImages.js';
 import { Popup } from '../../../../popup.js';
 import { getImagePlaceholderKind } from './utils.js';
+import { observeLibraryImages, takeLibraryOriginal } from './libraryImages.js';
 
 const OVERLAY_ID = 'iig_lightbox';
 const IMG_SELECTOR = 'img[data-iig-instruction]:not(.iig-error-image)';
@@ -39,12 +40,12 @@ export function initLightbox() {
             <button class="iig-lightbox-btn iig-lightbox-zoom-reset" type="button" title="${t`Reset zoom`}" aria-label="${t`Reset zoom`}"><i class="fa-solid fa-compress"></i></button>
             <button class="iig-lightbox-btn iig-lightbox-zoom-in" type="button" title="${t`Zoom in`}" aria-label="${t`Zoom in`}"><i class="fa-solid fa-magnifying-glass-plus"></i></button>
             <button class="iig-lightbox-btn iig-lightbox-delete" type="button" title="${t`Delete generation`}" aria-label="${t`Delete generation`}" hidden><i class="fa-solid fa-trash"></i></button>
-            <button class="iig-lightbox-btn iig-lightbox-close" type="button" title="${t`Close`}" aria-label="${t`Close`}"><i class="fa-solid fa-xmark"></i></button>
+            <button class="iig-lightbox-btn iig-lightbox-close" type="button" autofocus title="${t`Close`}" aria-label="${t`Close`}"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <button class="iig-lightbox-nav iig-lightbox-prev" type="button" title="${t`Previous`}" aria-label="${t`Previous`}"><i class="fa-solid fa-chevron-left"></i></button>
         <button class="iig-lightbox-nav iig-lightbox-next" type="button" title="${t`Next`}" aria-label="${t`Next`}"><i class="fa-solid fa-chevron-right"></i></button>
         <div class="iig-lightbox-content">
-            <img class="iig-lightbox-img" src="" alt="" draggable="false">
+            <img class="iig-lightbox-img" src="" alt="" draggable="false" decoding="async">
             <div class="iig-lightbox-caption"></div>
         </div>
     `;
@@ -83,6 +84,42 @@ export function initLightbox() {
     let lastZoomPointY = null;
     let previousBodyOverflow = null;
     let viewSession = 0;
+    const decodedImages = new Map();
+    const releaseOriginals = () => {
+        for (const { image } of decodedImages.values()) image.removeAttribute('src');
+        decodedImages.clear();
+    };
+    const rememberOriginal = (prepared) => {
+        const source = imgEl.src;
+        const existing = decodedImages.get(source);
+        if (existing) {
+            if (prepared && existing.image !== prepared) prepared.removeAttribute('src');
+            // A cache hit changes recency, not the reserved pixel budget.
+            decodedImages.delete(source);
+            decodedImages.set(source, existing);
+            return;
+        }
+        const pixels = imgEl.naturalWidth * imgEl.naturalHeight;
+        if (!pixels || pixels > 32 * 1024 * 1024) {
+            prepared?.removeAttribute('src');
+            return;
+        }
+        const image = prepared || new Image();
+        if (!prepared) {
+            image.decoding = 'async';
+            image.src = source;
+        }
+        decodedImages.set(source, { image, pixels });
+        // Reserve the display image's known pixels before a retained image finishes loading.
+        let total = [...decodedImages.values()].reduce((sum, entry) => sum + entry.pixels, 0);
+        while (decodedImages.size > 4 || total > 32 * 1024 * 1024) {
+            const [key, entry] = decodedImages.entries().next().value;
+            decodedImages.delete(key);
+            total -= entry.pixels;
+            entry.image.removeAttribute('src');
+        }
+    };
+    window.addEventListener('pagehide', releaseOriginals);
     const geometry = {
         baseWidth: 0,
         baseHeight: 0,
@@ -94,7 +131,7 @@ export function initLightbox() {
 
     const renderTransform = () => {
         transformFrame = 0;
-        imgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+        imgEl.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
     };
 
     const applyTransform = (immediate = false) => {
@@ -168,8 +205,8 @@ export function initLightbox() {
             syncStateFromRenderedTransform();
             overlay.classList.add('interacting');
             applyTransform(true);
+            refreshGeometry();
         }
-        refreshGeometry();
     };
 
     const endInteraction = () => {
@@ -285,7 +322,7 @@ export function initLightbox() {
         nextBtn.style.display = multi ? '' : 'none';
     };
 
-    const showImage = (idx) => {
+    const showImage = (idx, opening = false) => {
         if (imageList.length === 0) return;
         cancelInteraction();
         currentIndex = (idx + imageList.length) % imageList.length;
@@ -295,10 +332,13 @@ export function initLightbox() {
         deleteBtn.hidden = !src.getAttribute('data-iig-generation-id');
         geometry.baseWidth = 0;
         geometry.baseHeight = 0;
-        imgEl.src = getImageSource(src);
         imgEl.alt = caption;
         captionEl.textContent = caption;
-        resetZoom(false);
+        // Commit controls and caption in the native modal's initial layout, then decode visibly.
+        if (opening) overlay.showModal();
+        imgEl.src = getImageSource(src);
+        // A closed viewer owns an identity transform; navigation must also cancel rendered transitions.
+        resetZoom(opening);
     };
 
     const openAt = (img) => {
@@ -314,22 +354,21 @@ export function initLightbox() {
             imageList = [img];
             currentIndex = 0;
         }
-        if (!overlay.open) {
+        const opening = !overlay.open;
+        if (opening) {
             previousBodyOverflow = ['overflow', 'overflow-x', 'overflow-y'].map(name => ({
                 name, value: document.body.style.getPropertyValue(name),
                 priority: document.body.style.getPropertyPriority(name),
             }));
             overlay.hidden = false;
             overlay.inert = false;
-            // Native top-layer ownership also works when the thumbnail is inside a Tavern modal.
-            overlay.showModal();
             document.body.style.overflow = 'hidden';
         }
         updateNavVisibility();
-        showImage(currentIndex);
-        overlay.classList.add('open');
         overlay.setAttribute('aria-hidden', 'false');
-        overlay.querySelector('.iig-lightbox-close')?.focus({ preventScroll: true });
+        showImage(currentIndex, opening);
+        overlay.classList.add('open');
+        if (!opening) overlay.querySelector('.iig-lightbox-close')?.focus({ preventScroll: true });
     };
 
     const close = (e) => {
@@ -380,36 +419,31 @@ export function initLightbox() {
         const deletionSession = viewSession;
         const generationId = String(source?.getAttribute('data-iig-generation-id') || '').trim();
         const characterKey = String(source?.getAttribute('data-iig-generation-key') || '').trim();
-        if (!source || !generationId || !characterKey) return;
-        const confirmed = await Popup.show.confirm(t`Delete this generation?`, t`Confirm`);
-        if (!confirmed) return;
+        if (!source || !generationId || !characterKey || deleteBtn.disabled) return;
         deleteBtn.disabled = true;
         try {
-            const rawPath = getImageSource(source);
-            const resolved = new URL(rawPath, window.location.origin);
-            const isLocalGeneration = resolved.origin === window.location.origin
-                && resolved.pathname.startsWith('/user/images/');
-            if (isLocalGeneration) {
-                let localPath = resolved.pathname;
-                try {
-                    localPath = decodeURIComponent(localPath);
-                } catch (_error) {
-                    // The raw pathname is still valid when it has no encoded characters.
-                }
-                const context = SillyTavern.getContext();
-                const response = await fetch('/api/images/delete', {
-                    method: 'POST',
-                    headers: context.getRequestHeaders(),
-                    body: JSON.stringify({ path: localPath }),
-                });
-                if (!response.ok && response.status !== 404) {
-                    throw new Error((await response.text().catch(() => '')) || `HTTP ${response.status}`);
+            const sourceUrl = new URL(getImageSource(source), window.location.origin).href;
+            const plan = (await planGenerationImageDeletion({ scope: 'selected', key: characterKey, ids: [generationId] }))
+                .filter(image => new URL(image.imagePath, window.location.origin).href === sourceUrl);
+            if (!plan.length) {
+                toastr.info(t`No images to delete.`, t`Image Generation`);
+                return;
+            }
+            const confirmed = await Popup.show.confirm(t`Delete this generation?`, t`Confirm`, { defaultResult: 0 });
+            if (!confirmed) return;
+            const result = await deleteGenerationImages(plan);
+            if (result.failed.length) throw result.failed[0].error;
+            if (!result.deleted) {
+                toastr.info(t`No images to delete.`, t`Image Generation`);
+                return;
+            }
+            const gallery = source.closest('[data-iig-lightbox-gallery]');
+            for (const image of gallery?.querySelectorAll(GALLERY_IMG_SELECTOR) || []) {
+                if (new URL(getImageSource(image), window.location.origin).href === sourceUrl) {
+                    image.closest('.iig-library-generation-item')?.remove();
                 }
             }
-            const removed = removeCharacterGeneration(characterKey, generationId);
-            if (!removed) throw new Error(t`Generation was not found`);
-            const gallery = source.closest('[data-iig-lightbox-gallery]');
-            source.closest('.iig-library-generation-item')?.remove();
+            observeLibraryImages();
             const remainingImages = gallery
                 ? Array.from(gallery.querySelectorAll(GALLERY_IMG_SELECTOR)).filter(getImageSource)
                 : [];
@@ -636,6 +670,7 @@ export function initLightbox() {
 
     imgEl.addEventListener('load', () => {
         if (!overlay.open) return;
+        rememberOriginal(takeLibraryOriginal(imgEl.src));
         refreshGeometry();
         clampPan(false);
         applyTransform(true);

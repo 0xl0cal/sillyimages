@@ -23,10 +23,13 @@ header{height:80px;padding:10px}button,input{font:inherit}#chat{height:400px;ove
 <button class="iig-library-generation-item">${image('gallery-image-2', 'data-iig-lightbox data-iig-generation-id="g2" data-iig-generation-key="char"')}</button></div>
 <dialog id="gallery-popup"><button id="popup-action">Popup action</button><div data-iig-lightbox-gallery>${image('popup-image', 'data-iig-lightbox')}</div></dialog>
 <div class="spacer"></div><script type="module">
-window.toastr={success(){},error(){}};window.SillyTavern={getContext:()=>({getRequestHeaders:()=>({'Content-Type':'application/json'})})};
+window.toastr={success(){},error(){},info(){}};
+window.context={extensionSettings:{},getRequestHeaders:()=>({'Content-Type':'application/json'}),saveSettingsDebounced(){if(!context.extensionSettings.inline_image_gen.characterReferenceLibrary.characters.char.generations.some(item=>item.id==='g1'))removed.push({key:'char',id:'g1'});}};
+window.SillyTavern={getContext:()=>context};
 window.actions=0;document.querySelector('#app-button').onclick=()=>actions++;
 document.querySelector('#popup-action').onclick=()=>actions++;
 window.removed=[];window.pointerIds=new Set();
+window.viewerImages=[];const NativeImage=Image;window.Image=function(...args){const image=new NativeImage(...args);if(new Error().stack.includes('/src/lightbox.js'))viewerImages.push(image);return image;};
 document.addEventListener('pointerdown',e=>{if(e.target.matches('.iig-lightbox-img'))pointerIds.add(e.pointerId);},true);
 window.viewerTimers=new Set();window.viewerFrames=new Set();
 const timeout=window.setTimeout.bind(window),clear=window.clearTimeout.bind(window),raf=window.requestAnimationFrame.bind(window),cancel=window.cancelAnimationFrame.bind(window);
@@ -42,6 +45,8 @@ window.confirmDeletion=()=>new Promise(resolve=>{
  dlg.querySelector('button').onclick=()=>finish(true);dlg.addEventListener('cancel',e=>{e.preventDefault();finish(false);});
  document.body.append(dlg);dlg.showModal();
 });
+const {getSettings}=await import('${prefix}src/settings.js');
+getSettings().characterReferenceLibrary={characters:{char:{primary:{},appearanceItems:[],generations:[{id:'g1',imagePath:'/user/images/char/image.svg'},{id:'g2',imagePath:'/image.svg'}]}},users:{}};
 const {initLightbox}=await import('${prefix}src/lightbox.js');initLightbox();initLightbox();
 window.genericImageClicks=0;document.querySelector('#chat').addEventListener('click',e=>{if(e.target.matches('img'))genericImageClicks++;});
 window.ready=true;
@@ -49,10 +54,9 @@ window.ready=true;
 const server = createServer((req, res) => {
     let body, type = 'application/javascript';
     if (req.url === '/') { body = host; type = 'text/html'; }
-    else if (req.url === '/image.svg' || req.url === '/user/images/char/image.svg') { body = picture; type = 'image/svg+xml'; }
+    else if (req.url.split('?')[0] === '/image.svg' || req.url === '/user/images/char/image.svg') { body = picture; type = 'image/svg+xml'; }
     else if (req.url === '/scripts/i18n.js') body = 'export const t=(s,...v)=>String.raw({raw:s},...v);export const translate=s=>s;';
     else if (req.url === '/scripts/popup.js') body = 'export class Popup {static show={confirm:()=>window.confirmDeletion()};}';
-    else if (req.url === prefix+'src/references.js') body = 'export function removeCharacterGeneration(key,id){window.removed.push({key,id});return {id};}';
     else if (req.url === '/api/images/delete') { body = '{}'; type = 'application/json'; }
     else if (req.url.startsWith(prefix)) {
         const file = path.resolve(root, decodeURIComponent(req.url.slice(prefix.length)));
@@ -90,8 +94,10 @@ const server = createServer((req, res) => {
                     const e=document.querySelector('#iig_lightbox'),img=e.querySelector('img');
                     return {overflow:document.body.style.getPropertyValue('overflow'),priority:document.body.style.getPropertyPriority('overflow'),
                         timers:viewerTimers.size,frames:viewerFrames.size,captures:[...pointerIds].filter(id=>img.hasPointerCapture(id)),
-                        displayed:getComputedStyle(e).display,source:img.getAttribute('src'),modal:e.matches(':modal')};
+                        displayed:getComputedStyle(e).display,source:img.getAttribute('src'),modal:e.matches(':modal'),retained:viewerImages.filter(image=>image.hasAttribute('src')).length};
                 });
+                assert.ok(state.retained <= 4, 'Original resources have a bounded owner');
+                delete state.retained;
                 assert.deepEqual(state,{overflow:'auto',priority:'important',timers:0,frames:0,captures:[],displayed:'none',source:null,modal:false});
                 if(mode==='mobile')await page.locator('#app-button').tap();else await page.locator('#app-button').click();
                 await page.locator('#app-input').fill('responsive');
@@ -101,10 +107,94 @@ const server = createServer((req, res) => {
                 await page.waitForFunction(()=>document.querySelector('#chat').scrollTop>0);
             };
             assert.equal(await overlay.count(),1);
+            await page.evaluate(()=>{
+                window.openingFocus=[];
+                document.getElementById('iig_lightbox').addEventListener('focusin',e=>{
+                    if(!openingFocus.length)window.openingOpacity=getComputedStyle(e.currentTarget).opacity;
+                    openingFocus.push(e.target.className);
+                });
+            });
             await open();assert.equal(await page.locator('.iig-lightbox-delete').isVisible(),false);
+            assert.deepEqual(await page.evaluate(()=>openingFocus),['iig-lightbox-btn iig-lightbox-close'],'Opening focuses Close directly, without a second focus/layout pass');
+            assert.equal(await page.evaluate(()=>openingOpacity),'0','Native opening retains the starting frame of the opacity transition');
+            checks.push(mode+': native opening focuses Close directly');
+            assert.equal(await full.evaluate(e=>getComputedStyle(e).willChange),'transform','An open viewer prepares its transform layer before a gesture');
+            assert.ok((await overlay.evaluate(e=>getComputedStyle(e).contain)).includes('layout'));
             assert.equal(await page.evaluate(()=>genericImageClicks),0);
             await page.locator('.iig-lightbox-close').click();await released();
+            assert.equal(await full.evaluate(e=>getComputedStyle(e).willChange),'auto','A closed viewer does not reserve a transform layer');
+            checks.push(mode+': transform layer belongs only to the open viewer');
             checks.push(mode+': close restores scroll, input, clicks and removes modal/hit targets');
+
+            await page.evaluate(()=>{
+                window.viewerOpeningLayoutReads=0;
+                const width=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'offsetWidth');
+                window.restoreViewerWidth=()=>Object.defineProperty(HTMLElement.prototype,'offsetWidth',width);
+                Object.defineProperty(HTMLElement.prototype,'offsetWidth',{...width,get(){
+                    if(this.matches('.iig-lightbox-img')&&new Error().stack.includes('resetZoom'))viewerOpeningLayoutReads++;
+                    return width.get.call(this);
+                }});
+            });
+            await open();await page.locator('.iig-lightbox-close').click();await released();
+            const openingReads=await page.evaluate(()=>{restoreViewerWidth();return viewerOpeningLayoutReads;});
+            assert.equal(openingReads,0,'A unit-scale viewer needs no forced reset layout');
+            checks.push(mode+': opening at unit scale skips forced reset layout');
+
+            await page.evaluate(()=>{
+                window.originalBudgetScans=0;window.originalReduce=Array.prototype.reduce;
+                Array.prototype.reduce=function(...args){if(new Error().stack.includes('rememberOriginal'))originalBudgetScans++;return originalReduce.apply(this,args);};
+            });
+            for(let i=0;i<3;i++){await open();await page.locator('.iig-lightbox-close').click();await released();}
+            const budgetScans=await page.evaluate(()=>{Array.prototype.reduce=originalReduce;return originalBudgetScans;});
+            assert.equal(budgetScans,0,'Reopening a retained original must not rescan its unchanged pixel budget');
+            checks.push(mode+': warm original reuse skips budget scans and retains bounded ownership');
+
+            // Keeping a source warm must not force a second full-resolution raster decode.
+            await page.evaluate(() => {
+                window.retainedDecodeCalls = 0;
+                const decode = HTMLImageElement.prototype.decode;
+                window.restoreImageDecode = () => HTMLImageElement.prototype.decode = decode;
+                HTMLImageElement.prototype.decode = function (...args) {
+                    if (viewerImages.includes(this)) retainedDecodeCalls++;
+                    return decode.apply(this, args);
+                };
+            });
+            // Distinct original URLs exercise cache eviction without changing source resolution.
+            for (let i = 0; i < 4; i++) {
+                await page.locator('#chat-image').evaluate((image, index) => image.src = '/image.svg?original=' + index, i);
+                await open();
+                assert.deepEqual(await full.evaluate(image => [image.naturalWidth, image.naturalHeight]), [1200, 1600]);
+                await page.locator('.iig-lightbox-close').click(); await released();
+            }
+            assert.equal(await page.evaluate(() => viewerImages.filter(image => image.hasAttribute('src')).length), 4);
+            const originalOwners = await page.evaluate(() => viewerImages.length);
+            await page.evaluate(() => document.dispatchEvent(new Event('iig-library-images-released')));
+            assert.equal(await page.evaluate(() => viewerImages.filter(image => image.hasAttribute('src')).length), 4, 'Library collapse retains the bounded viewer source cache');
+            for (let i = 0; i < 8; i++) {
+                await page.locator('#chat-image').evaluate((image, index) => image.src = '/image.svg?original=' + index % 4, i);
+                await open(); await page.locator('.iig-lightbox-close').click(); await released();
+            }
+            assert.equal(await page.evaluate(() => viewerImages.length), originalOwners, 'Revisiting the working set reuses source owners rather than churning image identities');
+            assert.equal(await page.evaluate(() => { restoreImageDecode(); return retainedDecodeCalls; }), 0);
+            await page.locator('#chat-image').evaluate(image => image.src = '/image.svg');
+            checks.push(mode+': revisiting full-quality originals reuses bounded sources without duplicate raster decoding');
+
+            await open();
+            await page.locator('.iig-lightbox-zoom-in').evaluate(button=>{button.click();button.click();});
+            await page.waitForFunction(()=>new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.iig-lightbox-img')).transform).a>1.95);
+            const resetDuringNavigation=await page.evaluate(async()=>{
+                const image=document.querySelector('.iig-lightbox-img');
+                document.querySelector('.iig-lightbox-zoom-reset').click();
+                void image.offsetWidth;
+                await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+                const before=new DOMMatrixReadOnly(getComputedStyle(image).transform).a;
+                document.querySelector('.iig-lightbox-next').click();
+                return {before,after:new DOMMatrixReadOnly(getComputedStyle(image).transform).a};
+            });
+            assert.ok(resetDuringNavigation.before>1.01,'Navigate while the previous reset is still animating');
+            assert.ok(Math.abs(resetDuringNavigation.after-1)<0.001,'The next image starts at unit scale, not in the previous reset animation');
+            await page.locator('.iig-lightbox-close').click();await released();
+            checks.push(mode+': navigation during reset animation fits the next image immediately');
 
             await open();await full.tap();
             await page.waitForFunction(()=>!document.querySelector('#iig_lightbox').open);await released();
@@ -186,12 +276,26 @@ const server = createServer((req, res) => {
             await page.locator('.iig-lightbox-close').click();await released();
             checks.push(mode+': a completed old deletion cannot change a reopened viewer');
 
+            await open();
+            const geometryReads=await full.evaluate(image=>{
+                const parent=image.parentElement,original=parent.getBoundingClientRect;let reads=0;
+                parent.getBoundingClientRect=function(){reads++;return original.call(this);};
+                try{for(let i=0;i<20;i++)image.dispatchEvent(new WheelEvent('wheel',{deltaY:-2,clientX:100,clientY:200,cancelable:true}));}
+                finally{parent.getBoundingClientRect=original;}
+                return reads;
+            });
+            assert.ok(geometryReads<=1,'one geometry read per wheel interaction');
+            await page.locator('.iig-lightbox-close').click();await released();
+            checks.push(mode+': wheel bursts reuse geometry and release interaction state');
             for(let i=0;i<15;i++){await open(i%2?'gallery-image-2':'chat-image');await page.keyboard.press('Escape');}
             await released();assert.equal(await overlay.count(),1);
             checks.push(mode+': fifteen repeated open/close cycles leave app responsive');
             await open();await page.screenshot({path:path.join(artifacts,mode+'-open.png')});
             await page.locator('.iig-lightbox-close').click();await released();
             await page.screenshot({path:path.join(artifacts,mode+'-closed.png')});
+            await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+            assert.equal(await page.evaluate(()=>viewerImages.filter(image=>image.hasAttribute('src')).length),0);
+            checks.push(mode+': page departure releases retained original sources');
             await context.close();
         }
         assert.deepEqual(errors,[]);

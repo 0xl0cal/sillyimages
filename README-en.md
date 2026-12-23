@@ -110,6 +110,8 @@ Requests use [`POST /ai/generate-image`](https://image.novelai.net/docs/index.ht
 
 ### Browser checks
 
+Run all browser checks with `node tests/run-e2e.cjs chromium` and `node tests/run-e2e.cjs webkit`. Reports, logs and tested source hashes are written to `tests/artifacts/suite-<engine>/`. See [CONTRIBUTING.md](CONTRIBUTING.md) for module boundaries, data contracts and manual verification scenarios.
+
 With Playwright available to Node (use `NODE_PATH` for an external installation), run `node tests/novelai-e2e.cjs` and `node tests/naistera-parameters-e2e.cjs`. Set `IIG_BROWSER_CHANNEL=msedge` to use installed Edge. The tests open the real settings UI and generation pipeline with simulated Tavern state and provider responses. Reports and desktop/mobile screenshots are written to `tests/artifacts/novelai` and `tests/artifacts/naistera-parameters`.
 
 Run matching and request tests with `node --experimental-vm-modules --test tests/reference-matching.test.cjs`. Tests use an in-memory configuration and simulated HTTP responses.
@@ -157,6 +159,17 @@ Format is JSON:
 ```
 
 Images are **not** included in the export. To let someone reuse your lorebook, fill the `imageUrl` field of each ref with a direct link — images will be downloaded automatically on import.
+
+### Character description macros
+
+Use these macros in character cards, presets or lorebook entries:
+
+- `{{iig_char_description}}` returns the current chat character's descriptions from **Character library**.
+- `{{iig_user_description}}` returns the active Tavern persona's descriptions from **Character library**, independently of the avatar selected for image generation. If no persona is active, it returns no text.
+
+Each macro includes the enabled **Main reference** description and enabled **Appearance details**, including descriptions attached to images. Nonempty descriptions appear in library order, separated by newlines. A temporary main reference contributes once. Missing or disabled descriptions produce no text.
+
+Macros read the current library when Tavern expands them, without downloading images. They work independently of the provider, avatar sending and **Send character descriptions**. If the image prompt already includes these descriptions, disable automatic description sending to avoid repeating the same text.
 
 ### `{{iig-book}}` macro
 
@@ -226,7 +239,6 @@ Line format: `full-name (primary-trigger) — description`. If only one lorebook
 - Available models are loaded from `GET /api/models` using the configured token. Model names, reference support, and negative prompt support come from the API response.
 - **Send character descriptions** can omit descriptions, add the regular description block, or append persona and character to the end of the prompt as `\| description` lines. Images are sent only to models that support references.
 - For NovelAI models, the selected style is added as a plain prefix without the `[STYLE: ...]` wrapper.
-- Can return video (`media_kind: "video"`) — the "Enable video generation" option.
 
 ## How generation works
 
@@ -239,6 +251,10 @@ Line format: `full-name (primary-trigger) — description`. If only one lorebook
 7. `src="[IMG:GEN]"` is replaced with the real path, the message is persisted to the chat.
 
 Click an error or stopped image to retry, including when action buttons are hidden. Keyboard users can press Enter or Space. Known errors (moderation, billing, rate-limit, invalid key, unavailable model, timeout) are mapped to human-readable messages.
+
+## License
+
+Copyright (C) 2026 local, astera and contributors. The code is licensed under [GNU AGPL v3.0](LICENSE) (`AGPL-3.0-only`), without warranty. Distribute modified versions and provide network access with the corresponding source code available under the license terms.
 
 ## Localization
 
@@ -256,11 +272,21 @@ i18n/*.json        — translations
 src/
   settings.js      — defaults, logger, profiles, lorebooks, styles
   utils.js         — data URL / base64 / upload / ProviderError
-  providers.js     — Provider base + OpenAI/xAI/Gemini/OpenRouter/ElectronHub/Naistera
+  providers.js     — provider registry and active source selection
+  openaiProviders.js — OpenAI, xAI and Electron Hub
+  geminiProvider.js / openrouterProvider.js — generation and model discovery
+  naisteraProvider.js / novelaiProvider.js — Naistera and direct NovelAI
+  providerReferences.js / imageResponse.js — input references and response decoding
+  modelCapabilities.js — model families, limits and parameters
+  providerBase.js  — provider contract, request URLs and transport errors
+  a1111.js         — AUTOMATIC1111 / Forge generation and catalogs
   references.js    — avatars, previous context, lorebook UI, macro, import/export
+  referenceTransfer.js — lorebook interchange and reference downloads
+  avatarPicker.js  — avatar catalog and synchronized dropdowns
   parser.js        — tag parser, JSON instructions, matcher
   pipeline.js      — generation with retry, message processing, regeneration
   ui.js            — settings section rendering and handlers
+  promptLibraryUi.js — style and negative prompt libraries
   events.js        — SillyTavern integration
   i18n.js          — re-export of t/translate
 ```

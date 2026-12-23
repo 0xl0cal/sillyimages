@@ -300,7 +300,7 @@ export const defaultSettings = Object.freeze({
     useActiveUserPersonaAvatar: false,
     userAvatarFile: '', // Selected user avatar filename from /User Avatars/
     aspectRatio: '1:1', // "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"
-    imageSize: '1K', // "1K", "2K", "4K"
+    imageSize: '1K', // "1K", "2K", "4K", "8K" (Gemini Nano Banana 3)
     // xAI Imagine
     xaiAspectRatio: '1:1',
     xaiResolution: '1k',
@@ -316,8 +316,6 @@ export const defaultSettings = Object.freeze({
     naisteraCharacterDescriptionsMode: 'as-is',
     naisteraSendCharAvatar: false,
     naisteraSendUserAvatar: false,
-    naisteraVideoTest: false,
-    naisteraVideoEveryN: 1,
     naisteraPolling: false,
     naisteraPollIntervalMs: 3000,
     naisteraPollTimeoutMs: 600000,
@@ -417,8 +415,6 @@ export const CONNECTION_FIELDS = Object.freeze([
     'naisteraCharacterDescriptionsMode',
     'naisteraSendCharAvatar',
     'naisteraSendUserAvatar',
-    'naisteraVideoTest',
-    'naisteraVideoEveryN',
     'naisteraPolling',
     'naisteraPollIntervalMs',
     'naisteraPollTimeoutMs',
@@ -652,15 +648,33 @@ export function getSettings() {
     return context.extensionSettings[MODULE_NAME];
 }
 
+const settingsRevisions = new WeakMap();
+
+export function getSettingsRevision(settings = getSettings()) {
+    return settingsRevisions.get(settings) || 0;
+}
+
 export function saveSettings() {
     const context = SillyTavern.getContext();
+    const settings = context.extensionSettings[MODULE_NAME];
+    if (settings) settingsRevisions.set(settings, getSettingsRevision(settings) + 1);
     context.saveSettingsDebounced();
 }
 
 // ----- Naistera helpers (знают про настройки, но не про провайдеров) -----
 
+export const NANO_BANANA_3_IDS = Object.freeze({
+    gemini: 'gemini-nano-banana-3',
+    openrouter: 'google/gemini-nano-banana-3',
+    naistera: 'nano-banana-3',
+});
+
+export function isPlainNanoBanana3(model) {
+    return /^(?:(?:google|models)\/)?(?:gemini-)?nano[-_ ]?banana[-_ ]?3$/i.test(String(model || '').trim());
+}
+
 export function normalizeNaisteraModel(model) {
-    return String(model || '').trim();
+    return isPlainNanoBanana3(model) ? NANO_BANANA_3_IDS.naistera : String(model || '').trim();
 }
 
 export function isNaisteraNovelAIModel(model) {
@@ -671,11 +685,6 @@ export function normalizeNaisteraCharacterDescriptionsMode(value) {
     return ['none', 'as-is', 'character-prompt'].includes(value) ? value : 'as-is';
 }
 
-export function normalizeNaisteraVideoFrequency(value) {
-    const numeric = Number.parseInt(String(value ?? '').trim(), 10);
-    if (!Number.isFinite(numeric) || numeric < 1) return 1;
-    return Math.min(numeric, 999);
-}
 
 export function normalizeImageContextCount(value) {
     const numeric = Number.parseInt(String(value ?? '').trim(), 10);
@@ -700,12 +709,6 @@ export function getAssistantMessageOrdinal(messageId) {
     return Math.max(1, messageId + 1);
 }
 
-export function shouldTriggerNaisteraVideoForMessage(messageId, everyN) {
-    const normalizedEveryN = normalizeNaisteraVideoFrequency(everyN);
-    if (normalizedEveryN <= 1) return true;
-    const ordinal = getAssistantMessageOrdinal(messageId);
-    return ordinal % normalizedEveryN === 0;
-}
 
 // ----- Endpoint normalization -----
 
@@ -771,16 +774,24 @@ function promptLibraryDefaultName(kind, index) {
     return kind === 'negativePrompts' ? t`Negative prompt ${index + 1}` : t`Style ${index + 1}`;
 }
 
+const normalizedStyles = new WeakSet();
+
 export function ensureStyles(settings = getSettings(), kind = 'styles') {
     if (!Array.isArray(settings[kind])) {
         settings[kind] = [];
     }
 
-    settings[kind] = settings[kind].map((style, index) => ({
-        id: String(style?.id || `iig-style-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`),
-        name: String(style?.name || '').trim() || promptLibraryDefaultName(kind, index),
-        value: String(style?.value || '').trim(),
-    }));
+    for (let index = 0; index < settings[kind].length; index++) {
+        const style = settings[kind][index];
+        if (normalizedStyles.has(style)) continue;
+        const normalized = {
+            id: String(style?.id || `iig-style-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`),
+            name: String(style?.name || '').trim() || promptLibraryDefaultName(kind, index),
+            value: String(style?.value || '').trim(),
+        };
+        settings[kind][index] = normalized;
+        normalizedStyles.add(normalized);
+    }
 
     const activeKey = getPromptLibraryActiveKey(kind);
     if (!settings[kind].some((style) => style.id === settings[activeKey])) {
@@ -799,6 +810,7 @@ export function createStyle(name = '', kind = 'styles') {
         value: '',
     };
     styles.push(style);
+    normalizedStyles.add(style);
     return style;
 }
 

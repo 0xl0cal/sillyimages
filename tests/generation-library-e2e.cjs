@@ -7,7 +7,8 @@ const { chromium, webkit } = require('playwright');
 // Real library, viewer and deletion service with an in-memory image API.
 // Failure cases: accidental viewer opening during selection, canceled deletion,
 // wrong character scope, truncated history, duplicate paths, lost failures,
-// reference deletion, unsafe URLs, repeated submits and folder discovery failure.
+// reference deletion, unsafe URLs, repeated submits, folder discovery failure,
+// and refresh completion after chat edits, switches or library/history replacement.
 const root = path.resolve(__dirname, '..');
 const prefix = '/scripts/extensions/third-party/sillyimages/';
 const picture = '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180"><rect width="180" height="180" fill="#557383"/><circle cx="90" cy="70" r="40" fill="#dcc299"/></svg>';
@@ -75,7 +76,7 @@ const server=createServer((req,res)=>{
     const artifacts=path.join(__dirname,'artifacts','generation-library-'+engine);mkdirSync(artifacts,{recursive:true});
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const browser=await(engine==='webkit'?webkit:chromium).launch({headless:true,...(engine==='chromium'&&process.env.IIG_BROWSER_CHANNEL?{channel:process.env.IIG_BROWSER_CHANNEL}:{})});
-    const checks=[],errors=[];let page;
+    const checks=[],errors=[],benchmarks=[];let page;
     try{
         for(const [mode,width]of[['desktop',1100],['mobile',320]]){
             const context=await browser.newContext({viewport:{width,height:950},isMobile:mode==='mobile',hasTouch:true});page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
@@ -84,6 +85,101 @@ const server=createServer((req,res)=>{
             const ids=()=>page.evaluate(()=>app.settings.characterReferenceLibrary.characters['avatar:a.png'].generations.map(g=>g.id));
             const idle=()=>page.waitForFunction(()=>!document.querySelector('.iig-library-generations-clear-all').disabled&&!document.querySelector('#confirm-delete'));
             await reset();
+            await page.evaluate(()=>{
+                const tag=name=>'<img data-iig-instruction="{}" src="/user/images/Chat/'+name+'.png">';
+                context.chat=[{mes:tag('active'),swipe_id:1,swipes:[tag('inactive'),tag('active')],
+                    swipe_info:[{extra:{extblocks:tag('block'),display_text:tag('display')+tag('inactive')}},{}]}];
+            });
+            await click('.iig-library-generations-refresh');
+            await page.waitForFunction(()=>notes.some(note=>note[0]==='success'));
+            const discovered=await page.locator('.iig-library-generation-item img').evaluateAll(images=>images.map(img=>img.dataset.iigFullSrc));
+            for(const name of ['active','inactive','block','display'])assert.ok(discovered.includes('/user/images/Chat/'+name+'.png'),'Discover '+name);
+            assert.equal(discovered.length,61); // 57 generated folder files and four distinct chat images.
+            assert.equal(new Set(discovered).size,61);
+            const restored=await page.evaluate(async prefix=>{
+                const refs=await import(prefix+'src/references.js'),key='avatar:a.png',settings=app.settings;
+                const saved=settings.characterReferenceLibrary.characters[key];
+                settings.characterReferenceLibrary.characters[key]=JSON.parse(JSON.stringify(saved));
+                refs.recordCharacterGeneration('/user/images/Chat/new.png','new',settings,key);
+                return refs.getCharacterLibraryEntry('char',key,settings).generations.length;
+            },prefix);
+            assert.equal(restored,62,'Reading saved history and recording another generation retain the whole library');
+            checks.push(mode+': discovery includes all swipe variants and retains more than 48 generations across saves');
+            for(const scenario of ['leave-owner','enter-owner','edit-chat','delete-owner','replace-owner','new-generation','edit-current-editor','edit-other-editor']){
+                await reset();
+                if(scenario==='enter-owner')await click('[data-library-key="avatar:b.png"].iig-library-entity');
+                await page.evaluate(()=>{
+                    context.chat=[{mes:'<img data-iig-instruction=\'{}\' src="/user/images/Chat/iig_snapshot.png">'}];
+                    window.refreshButton=document.querySelector('.iig-library-generations-refresh');
+                    const originalFetch=fetch;
+                    window.fetch=(url,init)=>String(url)==='/api/images/list'
+                        ?new Promise(resolve=>{window.releaseListing=()=>resolve(originalFetch(url,init));})
+                        :originalFetch(url,init);
+                });
+                await click('.iig-library-generations-refresh');
+                await page.waitForFunction(()=>typeof window.releaseListing==='function');
+                if(scenario==='delete-owner'){
+                    await click('.iig-library-entry-delete');await click('#confirm-yes');
+                }else if(scenario.startsWith('edit-')&&scenario!=='edit-chat'){
+                    if(scenario==='edit-other-editor')await click('[data-library-key="avatar:b.png"].iig-library-entity');
+                    await page.locator('.iig-library-primary-description').fill('Editing while discovery completes');
+                    await page.evaluate(()=>window.focusedDescription=document.activeElement);
+                }else await page.evaluate(async({scenario,prefix})=>{
+                    if(scenario==='leave-owner'||scenario==='enter-owner')window.context={...context,characterId:1,chat:[]};
+                    if(scenario==='edit-chat')context.chat[0].mes='<img data-iig-instruction=\'{}\' src="/user/images/Chat/iig_edited.png">';
+                    const references=await import(prefix+'src/references.js');
+                    if(scenario==='replace-owner'){
+                        references.deleteCharacterLibraryEntry('char','avatar:a.png',app.settings);
+                        references.recordCharacterGeneration('/user/images/Chat/iig_replacement.png','replacement',app.settings,'avatar:a.png');
+                    }
+                    if(scenario==='new-generation')references.recordCharacterGeneration('/user/images/Chat/iig_new.png','new',app.settings,'avatar:a.png');
+                },{scenario,prefix});
+                await page.evaluate(()=>releaseListing());
+                await page.waitForFunction(()=>!refreshButton.disabled);
+                const key=scenario==='enter-owner'?'avatar:b.png':'avatar:a.png';
+                const paths=await page.evaluate(key=>app.settings.characterReferenceLibrary.characters[key]?.generations.map(item=>item.imagePath),key);
+                if(scenario==='delete-owner')assert.equal(paths,undefined,'Refresh must not recreate a deleted entry');
+                else if(scenario==='replace-owner')assert.deepEqual(paths,['/user/images/Chat/iig_replacement.png'],'Refresh must not overwrite a replaced entry');
+                else if(scenario==='new-generation')assert.ok(paths.includes('/user/images/Chat/iig_new.png'),'A pending refresh must preserve a newer generation');
+                else{
+                    assert.equal(paths.includes('/user/images/Chat/iig_snapshot.png'),scenario!=='enter-owner','Chat images belong to the character active at refresh start');
+                    assert.equal(paths.includes('/user/images/Chat/iig_edited.png'),false,'A refresh uses its captured chat, not later edits');
+                    assert.ok(paths.some(path=>path.includes(scenario==='enter-owner'?'/Beta/':'/Alpha%20%26%20One/')),'Folder discovery remains available');
+                }
+                if(scenario==='edit-current-editor'||scenario==='edit-other-editor'){
+                    assert.equal(await page.evaluate(()=>focusedDescription.isConnected&&document.activeElement===focusedDescription),true,'Discovery must preserve the active editor and focus');
+                    assert.equal(await page.locator('.iig-library-primary-description').inputValue(),'Editing while discovery completes');
+                    if(scenario==='edit-current-editor')assert.equal(await page.locator('.iig-library-generation-item').count(),paths.length,'The refreshed gallery must update without replacing description fields');
+                }
+                checks.push(mode+': generation refresh preserves ownership on '+scenario);
+            }
+            await reset();
+            await page.locator('.iig-library-generation-item').first().evaluate(element=>element.scrollIntoView({block:'center'}));
+            await page.waitForFunction(()=>{const image=document.querySelector('.iig-library-generation-item img');return image?.src.startsWith('blob:')&&image.complete&&image.naturalWidth>0;});
+            const preview=await page.locator('.iig-library-generation-item img').first().evaluate(image=>({width:image.naturalWidth,source:image.getAttribute('src'),original:image.getAttribute('data-iig-full-src')}));
+            assert.ok(preview.width<=512);assert.ok(preview.original.startsWith('/user/images/'));
+            await page.locator('.iig-library-generation-item img').first().evaluate(image=>image.click());
+            await page.waitForFunction(()=>document.querySelector('.iig-lightbox-img')?.getAttribute('src')===document.querySelector('.iig-library-generation-item img')?.getAttribute('data-iig-full-src'));
+            await page.locator('.iig-lightbox-close').evaluate(button=>button.click());
+            await page.locator('#iig_characters_section').evaluate(section=>new Promise(resolve=>{
+                document.addEventListener('iig-library-images-released',()=>resolve(),{once:true});
+                section.closest('details').open=false;
+            }));
+            const retained=await page.evaluate(()=>{
+                const previews=new Map();let originalSources=0;
+                for(const image of document.querySelectorAll('#iig_characters_section img[data-iig-full-src][src]')){
+                    if(!image.src.startsWith('blob:'))originalSources++;
+                    else previews.set(image.src,image.naturalWidth*image.naturalHeight);
+                }
+                return {originalSources,pixels:[...previews.values()].reduce((sum,pixels)=>sum+pixels,0)};
+            });
+            assert.equal(retained.originalSources,0,'Collapsed cards must not retain full-size original sources');
+            assert.ok(retained.pixels<=4*1024*1024,'Retained previews must fit the pixel budget');
+            await page.locator('#iig_characters_section').evaluate(section=>section.closest('details').open=true);
+            await page.locator('.iig-library-generation-item').first().evaluate(element=>element.scrollIntoView({block:'center'}));
+            await page.waitForFunction(()=>{const image=document.querySelector('.iig-library-generation-item img');return image?.src.startsWith('blob:')&&image.complete&&image.naturalWidth>0;});
+            assert.equal(await page.locator('.iig-library-generation-item img').first().getAttribute('src'),preview.source);
+            checks.push(mode+': bounded previews survive collapse without retaining original sources');
             assert.equal(await page.locator('#iig_characters_section .iig-library-generations-clear-all').count(),0);
             assert.equal(await page.locator('#iig_debug_section .iig-library-generations-clear-all').count(),1);
             await page.locator('#iig_debug_section').screenshot({path:path.join(artifacts,mode+'-debug.png')});
@@ -198,9 +294,55 @@ const server=createServer((req,res)=>{
             assert.equal(await page.locator('[data-section-id="iig_characters_section"]').evaluate(e=>e.open),false);
             assert.deepEqual(await page.evaluate(()=>files.Orphan),['other.png']);
             checks.push(mode+': Debug cleanup works before opening the character library and leaves it collapsed');
+            for(const kind of ['char','user']){
+                await reset();
+                if(kind==='user'){
+                    await click('[data-library-tab="user"]');
+                    await page.waitForFunction(()=>document.querySelector('.iig-library-editor')?.getAttribute('data-library-kind')==='user');
+                }
+                await page.evaluate(kind=>{
+                    window.historyReads=0;
+                    const bucket=app.settings.characterReferenceLibrary[kind==='user'?'users':'characters'];
+                    for(let i=0;i<300;i++){
+                        const key='avatar:fixture-'+i+'.png';
+                        bucket[key]={displayName:'  Fixture '+i+'  ',primary:{enabled:true,imagePath:'',description:'fixture description'},appearanceItems:[],
+                            generations:new Proxy(Array.from({length:48},(_,g)=>({id:'g'+g,imagePath:'/user/images/Fixture/iig_'+g+'.png',prompt:'fixture',createdAt:1})),{
+                                get(target,key){if(/^\d+$/.test(String(key)))historyReads++;return Reflect.get(target,key);}
+                            })};
+                    }
+                },kind);
+                const search=page.locator('#iig_library_search');
+                await search.fill('Fixture 249');
+                await page.waitForFunction(()=>document.querySelectorAll('.iig-library-entity').length===1&&document.querySelector('.iig-library-entity')?.textContent.includes('Fixture 249'));
+                const work=await page.evaluate(()=>historyReads);
+                benchmarks.push({mode,kind,entries:300,generationsPerEntry:48,historyReadsDuringSearch:work});
+                assert.equal(work,0,kind+': searching names must not traverse generation histories');
+                assert.equal(await search.evaluate(element=>document.activeElement===element),true);
+                assert.equal(await page.locator('.iig-library-entity strong').textContent(),'Fixture 249');
+                await click('.iig-library-entity');
+                const description=page.locator('.iig-library-primary-description');await description.fill('edited fixture');
+                assert.equal(await description.evaluate(element=>document.activeElement===element),true);
+                assert.equal(await page.evaluate(kind=>app.settings.characterReferenceLibrary[kind==='user'?'users':'characters']['avatar:fixture-249.png'].primary.description,kind),'edited fixture');
+                assert.equal(await page.evaluate(()=>context.characterId),0);
+                if(mode==='desktop'&&kind==='char'){
+                    await page.locator('.iig-library-generation-gallery').scrollIntoViewIfNeeded();
+                    await page.waitForFunction(()=>[...document.querySelectorAll('.iig-library-generation-item img')].every(image=>image.src.startsWith('blob:')&&image.complete&&image.naturalWidth));
+                    const created=await page.evaluate(async()=>{
+                        const original=URL.createObjectURL;let count=0;URL.createObjectURL=function(...args){count++;return original.apply(this,args);};
+                        try{for(let i=0;i<5;i++){document.querySelector('.iig-library-generation-item img').click();await new Promise(r=>setTimeout(r,100));document.querySelector('.iig-lightbox-close').click();await new Promise(r=>setTimeout(r,150));}return count;}
+                        finally{URL.createObjectURL=original;}
+                    });
+                    assert.ok(created<=4,'viewing must reuse the 48 visible previews');
+                    checks.push('desktop: gallery previews survive repeated viewer sessions without re-encoding');
+                }
+                checks.push(mode+': '+kind+' search reads metadata only; selected editor stays editable without switching chat');
+            }
+            await page.locator('#iig_characters_section').evaluate(section=>section.closest('details').open=false);
+            await page.waitForTimeout(100);
+            assert.deepEqual(errors,[]);
             await context.close();
         }
-        assert.deepEqual(errors,[]);writeFileSync(path.join(artifacts,'report.json'),JSON.stringify({passed:true,engine,checks,errors},null,2));console.log(JSON.stringify({passed:true,checks,artifacts},null,2));
-    }catch(error){if(page&&!page.isClosed())await page.screenshot({path:path.join(artifacts,'failure.png')});writeFileSync(path.join(artifacts,'report.json'),JSON.stringify({passed:false,checks,errors,error:String(error)},null,2));throw error;}
+        assert.deepEqual(errors,[]);writeFileSync(path.join(artifacts,'report.json'),JSON.stringify({passed:true,engine,checks,errors,benchmarks},null,2));console.log(JSON.stringify({passed:true,checks,artifacts},null,2));
+    }catch(error){if(page&&!page.isClosed())await page.screenshot({path:path.join(artifacts,'failure.png')});writeFileSync(path.join(artifacts,'report.json'),JSON.stringify({passed:false,checks,errors,benchmarks,error:String(error)},null,2));throw error;}
     finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
 })().catch(error=>{console.error(error);process.exitCode=1;});
