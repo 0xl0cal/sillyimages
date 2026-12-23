@@ -31,7 +31,8 @@ export class OpenAIProvider extends Provider {
     }
 
     async collectReferences(ctx) {
-        const modelKind = classifyOpenAIModel((ctx.settings || getSettings()).model);
+        const model = ctx.providerOptions?.model || (ctx.settings || getSettings()).model;
+        const modelKind = classifyOpenAIModel(model);
         // Flux Kontext принимает только 1 reference; gpt-image-* — до MAX.
         const maxRefs = getOpenAIModelMaxReferences(modelKind) || MAX_GENERATION_REFERENCE_IMAGES;
         return collectProviderReferences(ctx, maxRefs, 'base64');
@@ -50,7 +51,8 @@ export class OpenAIProvider extends Provider {
             }
         }
 
-        const modelKind = classifyOpenAIModel(settings.model);
+        const model = options.model || settings.model;
+        const modelKind = classifyOpenAIModel(model);
         const requestedSize = options.aspectRatio
             ? (aspectRatioToSize(options.aspectRatio, modelKind) || settings.size)
             : settings.size;
@@ -58,7 +60,7 @@ export class OpenAIProvider extends Provider {
 
         iigLog(
             'INFO',
-            `OpenAI generate: model=${settings.model} kind=${modelKind} refs=${references.length} size=${requestedSize} quality=${quality} raw=${!!settings.rawEndpoint}`
+            `OpenAI generate: model=${model} kind=${modelKind} refs=${references.length} size=${requestedSize} quality=${quality} raw=${!!settings.rawEndpoint}`
         );
 
         const signal = options.signal || null;
@@ -71,7 +73,7 @@ export class OpenAIProvider extends Provider {
             return await this._generateWithEdits({
                 url: buildGenerationUrl(settings, '/v1/images/edits'),
                 apiKey: settings.apiKey,
-                model: settings.model,
+                model,
                 modelKind,
                 prompt: fullPrompt,
                 size: requestedSize,
@@ -84,7 +86,7 @@ export class OpenAIProvider extends Provider {
         return await this._generateWithGenerations({
             url: buildGenerationUrl(settings, '/v1/images/generations'),
             apiKey: settings.apiKey,
-            model: settings.model,
+            model,
             modelKind,
             prompt: fullPrompt,
             size: requestedSize,

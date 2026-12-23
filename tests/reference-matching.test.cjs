@@ -11,6 +11,7 @@ async function loadExtension({ respond } = {}) {
     const context = vm.createContext({
         console, URL, Blob, FormData, AbortController, setTimeout, clearTimeout,
         structuredClone, atob, btoa,
+        window: { location: { origin: 'http://localhost:8000' } },
         SillyTavern: { getContext: () => tavern },
         fetch: async (url, init = {}) => {
             requests.push({ url, ...init });
@@ -391,4 +392,79 @@ test('a name absent from the prompt causes no reference fetch or attachment', as
     const body = JSON.parse(requests[0].body);
     assert.equal(body.reference_objects, undefined);
     assert.equal(body.prompt, 'An empty bedroom');
+});
+
+test('Gemini and OpenRouter classify Nano Banana 3, 2.1, 2-Lite and sibling Gemini image models accurately', async () => {
+    const { settings, providers } = await loadExtension();
+
+    const cases = [
+        // Nano Banana 3 (Gemini allows 8K; OpenRouter caps NB3 imageSizes at 1K-4K)
+        ['gemini-nano-banana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], ['1K', '2K', '4K'], true],
+        ['models/gemini-nano-banana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], ['1K', '2K', '4K'], true],
+        ['google/gemini-nano-banana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], ['1K', '2K', '4K'], true],
+        ['google/gemini-nano-banana-3-20261208', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], ['1K', '2K', '4K'], true],
+        ['nano-banana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], ['1K', '2K', '4K'], true],
+        ['[Vertex]nano-banana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], ['1K', '2K', '4K'], true],
+        ['Nano Banana 3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], ['1K', '2K', '4K'], true],
+        ['nanobanana-3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], ['1K', '2K', '4K'], true],
+        ['nanobanana3', 'gemini-nano-banana-3', 14, ['1K', '2K', '4K', '8K'], ['1K', '2K', '4K'], true],
+
+        // Nano Banana 2.1
+        ['gemini-nano-banana-2.1', 'gemini-nano-banana-2.1', 14, ['1K', '2K', '4K'], ['1K', '2K', '4K'], true],
+        ['google/gemini-nano-banana-2.1', 'gemini-nano-banana-2.1', 14, ['1K', '2K', '4K'], ['1K', '2K', '4K'], true],
+        ['nano-banana-2.1', 'gemini-nano-banana-2.1', 14, ['1K', '2K', '4K'], ['1K', '2K', '4K'], true],
+        ['Nano Banana 2.1', 'gemini-nano-banana-2.1', 14, ['1K', '2K', '4K'], ['1K', '2K', '4K'], true],
+
+        // Nano Banana 2 Lite (Gemini 3.1 Flash-Lite Image)
+        ['gemini-3.1-flash-lite-image', 'gemini-3.1-flash-lite-image', 14, ['1K'], ['1K'], true],
+        ['models/gemini-3.1-flash-lite-image', 'gemini-3.1-flash-lite-image', 14, ['1K'], ['1K'], true],
+        ['nano-banana-2-lite', 'gemini-3.1-flash-lite-image', 14, ['1K'], ['1K'], true],
+        ['Nano Banana 2 Lite', 'gemini-3.1-flash-lite-image', 14, ['1K'], ['1K'], true],
+
+        // Nano Banana 2 (Gemini 3.1 Flash Image)
+        ['gemini-3.1-flash-image', 'gemini-3.1-flash-image', 14, ['512', '1K', '2K', '4K'], ['512', '1K', '2K', '4K'], true],
+        ['models/gemini-3.1-flash-image-preview', 'gemini-3.1-flash-image', 14, ['512', '1K', '2K', '4K'], ['512', '1K', '2K', '4K'], true],
+        ['nano-banana-2', 'gemini-3.1-flash-image', 14, ['512', '1K', '2K', '4K'], ['512', '1K', '2K', '4K'], true],
+
+        // Nano Banana Pro (Gemini 3 Pro Image)
+        ['gemini-3-pro-image', 'gemini-3-pro-image', 11, ['1K', '2K', '4K'], ['1K', '2K', '4K'], false],
+        ['models/gemini-3-pro-image-preview', 'gemini-3-pro-image', 11, ['1K', '2K', '4K'], ['1K', '2K', '4K'], false],
+        ['nano-banana-pro', 'gemini-3-pro-image', 11, ['1K', '2K', '4K'], ['1K', '2K', '4K'], false],
+
+        // Legacy Nano Banana (Gemini 2.5 Flash Image)
+        ['gemini-2.5-flash-image', 'gemini-2.5-flash-image', 3, null, null, false],
+        ['nano-banana', 'gemini-2.5-flash-image', 3, null, null, false],
+        ['nano-banana-30', 'gemini-2.5-flash-image', 3, null, null, false],
+    ];
+
+    for (const [modelId, expectedKind, expectedMaxRefs, expectedGeminiSizes, expectedRouterSizes, hasExtendedRatios] of cases) {
+        assert.equal(providers.classifyGeminiModel(modelId), expectedKind, `classifyGeminiModel(${modelId})`);
+        assert.equal(providers.isGeminiModel(modelId), true, `isGeminiModel(${modelId})`);
+        assert.equal(providers.isImageModel(modelId), true, `isImageModel(${modelId})`);
+
+        const caps = providers.getGeminiCapabilities(modelId);
+        assert.equal(caps.maxReferences, expectedMaxRefs, `maxReferences(${modelId})`);
+        assert.deepEqual(
+            caps.imageSizes ? Array.from(caps.imageSizes) : caps.imageSizes,
+            expectedGeminiSizes,
+            `gemini imageSizes(${modelId})`,
+        );
+        assert.equal(caps.aspectRatios.includes('1:4'), hasExtendedRatios, `1:4 ratio(${modelId})`);
+        assert.equal(caps.aspectRatios.includes('8:1'), hasExtendedRatios, `8:1 ratio(${modelId})`);
+
+        settings.apiType = 'gemini';
+        settings.model = modelId;
+        assert.equal(providers.getActiveProviderMaxReferences(settings), expectedMaxRefs);
+
+        settings.apiType = 'openrouter';
+        settings.model = modelId.includes('/') ? modelId : `google/${modelId}`;
+        assert.equal(providers.classifyOpenRouterModel(settings.model), expectedKind, `classifyOpenRouterModel(${settings.model})`);
+        const orCaps = providers.getOpenRouterCapabilities(settings.model);
+        assert.deepEqual(
+            orCaps.imageSizes ? Array.from(orCaps.imageSizes) : orCaps.imageSizes,
+            expectedRouterSizes,
+            `openrouter imageSizes(${settings.model})`,
+        );
+        assert.equal(providers.getActiveProviderMaxReferences(settings), expectedMaxRefs);
+    }
 });
