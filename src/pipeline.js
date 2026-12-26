@@ -202,13 +202,9 @@ function refToPreviewDataUrl(ref) {
  * префикс только для провайдеров из REF_INSTRUCTION_PROVIDERS).
  */
 function buildRequestSnapshot({ prompt, style, references, matchedAdditionalRefs, options, provider, settings, characterDescriptionPromptBlock = '', wrapStyle = true }) {
-    let snapshotPrompt = buildFinalGenerationPrompt(
-        prompt,
-        style,
-        matchedAdditionalRefs || [],
-        settings,
-        { wrapStyle },
-    );
+    let snapshotPrompt = settings.apiType === 'gemini'
+        ? provider.buildPrompt(prompt, style, matchedAdditionalRefs, settings, references)
+        : buildFinalGenerationPrompt(prompt, style, matchedAdditionalRefs, settings, { wrapStyle });
     if (settings.apiType === 'openai' || settings.apiType === 'xai' || settings.apiType === 'electronhub') {
         const avatarDescriptions = buildAvatarReferencePromptBlock(references, settings);
         if (avatarDescriptions) {

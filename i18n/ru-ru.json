@@ -97,6 +97,8 @@
     "16:9 (Wide)": "16:9 (Широкий)",
     "21:9 (Ultra-wide)": "21:9 (Ультраширокий)",
     "Resolution": "Разрешение",
+    "Janky API mode": "Для кривых API",
+    "Send the captions and prompt as one text block after the images.": "Отправлять подписи и промпт одним блоком после картинок.",
     "1K (default)": "1K (по умолчанию)",
     "Video": "Видео",
     "Enable video generation": "Включить генерацию видео",

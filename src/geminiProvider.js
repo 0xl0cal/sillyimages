@@ -1,7 +1,7 @@
 /** Gemini image generation and model discovery. */
 import { getSettings, iigLog, getEffectiveEndpoint, getEffectiveRefInstruction } from './settings.js';
 import { fetchWithTimeout, parseImageDataUrl, ProviderError, isRetryableHttpStatus } from './utils.js';
-import { buildFinalGenerationPrompt } from './parser.js';
+import { buildFinalGenerationPrompt, formatAdditionalReference } from './parser.js';
 import { Provider, buildGenerationUrl, resolveImageRequest, throwAsProviderError } from './providerBase.js';
 import { isImageModel, getGeminiCapabilities } from './modelCapabilities.js';
 import { getReferenceImage, getReferenceDescription } from './references.js';
@@ -56,6 +56,26 @@ export class GeminiProvider extends Provider {
         return collectProviderReferences(ctx, maxRefs, 'dataUrl', [['user', 'sendUserAvatar'], ['char', 'sendCharAvatar']]);
     }
 
+    buildPrompt(prompt, style, matchedRefs = [], settings, references) {
+        if (!settings.geminiImagesFirst || !references.length) {
+            return buildFinalGenerationPrompt(prompt, style, matchedRefs, settings);
+        }
+
+        const captioned = new Set();
+        const labels = references.map((ref, index) => {
+            const match = matchedRefs[ref.matchedIndex];
+            if (match) {
+                if (settings.sendRefDescriptions === false) return '';
+                captioned.add(ref.matchedIndex);
+                return geminiImageLabel(index + 1, formatAdditionalReference(match));
+            }
+            return geminiImageLabel(index + 1, getReferenceDescription(ref));
+        }).filter(Boolean);
+        const remaining = matchedRefs.filter((_, index) => !captioned.has(index));
+        const scene = buildFinalGenerationPrompt(prompt, style, remaining, settings);
+        return labels.length ? `${labels.join('\n')}\n\n${scene}` : scene;
+    }
+
     async generate({ prompt, style, references = [], options = {}, settings = getSettings() }) {
         const { model, caps, aspectRatio, imageSize, native } = resolveImageRequest(settings, options);
         const modelPath = model.split('/').map(encodeURIComponent).join('/');
@@ -66,20 +86,19 @@ export class GeminiProvider extends Provider {
             `Gemini ${model} (caps maxRefs=${caps.maxReferences}): aspect=${aspectRatio} size=${imageSize || '(default)'}`
         );
 
+        const images = references.slice(0, caps.maxReferences);
         const parts = [];
-
-        // Лимит референсов — по модели, а не по глобальной константе.
-        for (const [idx, ref] of references.slice(0, caps.maxReferences).entries()) {
-            const label = geminiImageLabel(idx + 1, getReferenceDescription(ref));
-            if (label) {
-                parts.push({ text: label });
+        for (const [idx, ref] of images.entries()) {
+            if (!settings.geminiImagesFirst) {
+                const label = geminiImageLabel(idx + 1, getReferenceDescription(ref));
+                if (label) parts.push({ text: label });
             }
             parts.push({ inlineData: geminiInlineData(ref) });
         }
 
-        let fullPrompt = buildFinalGenerationPrompt(prompt, style, options.matchedAdditionalRefs || [], settings);
+        let fullPrompt = this.buildPrompt(prompt, style, options.matchedAdditionalRefs, settings, images);
 
-        if (references.length > 0) {
+        if (images.length > 0) {
             const refInstruction = getEffectiveRefInstruction(settings);
             if (refInstruction) {
                 fullPrompt = `${refInstruction}\n\n${fullPrompt}`;
@@ -88,7 +107,7 @@ export class GeminiProvider extends Provider {
 
         parts.push({ text: fullPrompt });
 
-        console.log(`[IIG] Gemini request: ${references.length} reference image(s) + prompt (${fullPrompt.length} chars)`);
+        console.log(`[IIG] Gemini request: ${images.length} reference image(s) + prompt (${fullPrompt.length} chars)`);
 
         const imageConfig = { aspectRatio };
         if (imageSize) {

@@ -276,15 +276,14 @@ export function resolveEffectiveStyle(tagStyle = '', settings = getSettings()) {
     return extensionStyleValue || originalStyle;
 }
 
+export function formatAdditionalReference(ref) {
+    const name = String(ref?.name || '').trim();
+    const desc = String(ref?.description || '').trim();
+    return name && desc ? `${name}: ${desc}` : desc || name;
+}
+
 export function buildAdditionalReferencesPromptBlock(matchedRefs = []) {
-    const items = matchedRefs
-        .map((ref) => {
-            const name = String(ref?.name || '').trim();
-            const desc = String(ref?.description || '').trim();
-            if (name && desc) return `${name}: ${desc}`;
-            return desc || name;
-        })
-        .filter(Boolean);
+    const items = matchedRefs.map(formatAdditionalReference).filter(Boolean);
 
     if (items.length === 0) {
         return '';

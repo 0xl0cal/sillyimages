@@ -197,6 +197,7 @@ export function buildUpdateVisibility(settings, updateReferenceAvailability) {
         // Aspect + image size — для Gemini и OpenRouter. В OpenAI размер
         // задаётся другим селектором (#iig_size), в Naistera — своим.
         const avatarSection = document.getElementById('iig_avatar_section');
+        document.getElementById('iig_gemini_images_first_row')?.classList.toggle('iig-hidden', !isGemini);
         if (avatarSection) {
             avatarSection.classList.toggle('iig-hidden', !(isGemini || isOpenRouter));
             syncImageOptions(settings, imageLabels);
@@ -482,6 +483,11 @@ export function buildApiSettingsSectionHtml(settings = getSettings()) {
                     <select id="iig_image_size" class="flex1"></select>
                     <div></div>
                 </div>
+                <label id="iig_gemini_images_first_row" class="checkbox_label ${settings.apiType === 'gemini' ? '' : 'iig-hidden'}"
+                       title="${t`Send the captions and prompt as one text block after the images.`}">
+                    <input type="checkbox" id="iig_gemini_images_first" ${settings.geminiImagesFirst ? 'checked' : ''}>
+                    <span>${t`Janky API mode`}</span>
+                </label>
             </div>
 
             <div class="iig-settings-card-nested ${settings.apiType === 'naistera' ? '' : 'iig-hidden'}" id="iig_naistera_polling_section">
@@ -666,6 +672,7 @@ function applyProfileValuesToInputs(settings) {
     setVal('iig_api_type', settings.apiType);
     setVal('iig_endpoint', settings.endpoint);
     setChk('iig_raw_endpoint', settings.rawEndpoint);
+    setChk('iig_gemini_images_first', settings.geminiImagesFirst);
     setVal('iig_api_key', settings.apiKey);
     setVal('iig_model', settings.model);
     setSelectValue(document.getElementById('iig_model_select'), settings.model);
@@ -807,6 +814,7 @@ export function bindApiSectionEvents(settings, updateVisibility) {
         ['iig_quality', 'change', 'quality', 'value'],
         ['iig_aspect_ratio', 'change', 'aspectRatio', 'value'],
         ['iig_image_size', 'change', 'imageSize', 'value'],
+        ['iig_gemini_images_first', 'change', 'geminiImagesFirst', 'checked'],
         ['iig_xai_aspect_ratio', 'change', 'xaiAspectRatio', 'value'],
         ['iig_xai_resolution', 'change', 'xaiResolution', 'value'],
         ['iig_xai_quality', 'change', 'xaiQuality', 'value'],

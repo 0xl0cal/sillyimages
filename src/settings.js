@@ -296,6 +296,7 @@ export const defaultSettings = Object.freeze({
     userAvatarFile: '', // Selected user avatar filename from /User Avatars/
     aspectRatio: '1:1',
     imageSize: '1K',
+    geminiImagesFirst: false,
     // xAI Imagine
     xaiAspectRatio: '1:1',
     xaiResolution: '1k',
@@ -393,6 +394,7 @@ export const CONNECTION_FIELDS = Object.freeze([
     'quality',
     'aspectRatio',
     'imageSize',
+    'geminiImagesFirst',
     'xaiAspectRatio',
     'xaiResolution',
     'xaiQuality',

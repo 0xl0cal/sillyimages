@@ -102,6 +102,65 @@ async function checkModelPicker(page, checks, contracts) {
     checks.push('A refresh keeps custom IDs and never silently chooses between multiple models');
 }
 
+async function checkGeminiReferenceLayout(page, checks, contracts) {
+    const toggle = page.locator('#iig_gemini_images_first');
+    const profiles = page.locator('#iig_profile_select');
+    const original = await profiles.inputValue();
+    assert.ok(await toggle.isVisible());
+    assert.equal(await toggle.isChecked(), false);
+    await page.evaluate(() => {
+        app.settings.lorebooks = [{id:'book', name:'Book', enabled:true, refs:[
+            {id:'note', name:'Map', description:'old parchment', matchMode:'always'},
+            {id:'missing', name:'Hat', description:'red felt', imagePath:'/missing', matchMode:'always'},
+            {id:'coat', name:'Coat', description:'dark wool', imagePath:'/coat.webp', matchMode:'always'},
+        ]}];
+    });
+    const generate = async (overrides = {}, model) => page.evaluate(async ({overrides, model}) => {
+        const {settings, pipeline, settingsModule} = app;
+        const saved = {...settings};
+        Object.assign(settings, {refInstruction:'Keep the details.'}, overrides);
+        try {
+            await pipeline.generateImageWithRetry('fixture scene', 'ink', null, {messageId:1, model});
+            const snapshot = settingsModule.getLastRequestSnapshot();
+            return {parts:requests.at(-1).body.contents[0].parts, prompt:snapshot.prompt, sources:snapshot.references.map(r=>r.source)};
+        } finally { Object.assign(settings, saved); }
+    }, {overrides, model});
+    const standard = await generate();
+    assert.deepEqual(standard.parts.slice(0,-1).map(p=>p.text || 'image'), [
+        'IMAGE_1: user primary','image','IMAGE_2: char primary','image',
+        'IMAGE_3: user extra','image','IMAGE_4: char extra','image','IMAGE_5: dark wool','image','image',
+    ]);
+    assert.equal(standard.parts.at(-1).text, standard.prompt);
+
+    await toggle.check();
+    await page.locator('#iig_profile_save_as').click();
+    const imagesFirst = await profiles.inputValue();
+    await profiles.selectOption(original);
+    assert.equal(await toggle.isChecked(), false);
+    await profiles.selectOption(imagesFirst);
+    assert.ok(await toggle.isChecked());
+    const grouped = await generate();
+    assert.deepEqual(grouped.sources, ['user','char','user','char','additional','context']);
+    assert.deepEqual(grouped.parts, [...standard.parts.filter(p=>p.inlineData), {text:grouped.prompt}]);
+    assert.match(grouped.prompt, /^Keep the details\.\n\nIMAGE_1: user primary\nIMAGE_2: char primary\nIMAGE_3: user extra\nIMAGE_4: char extra\nIMAGE_5: Coat: dark wool/);
+    assert.match(grouped.prompt, /\[STYLE: ink\][\s\S]*fixture scene[\s\S]*Map: old parchment[\s\S]*Hat: red felt/);
+    assert.equal(grouped.prompt.split('dark wool').length, 2);
+    const clipped = await generate({refInstructionEnabled:false}, 'gemini-2.5-flash-image');
+    assert.equal(clipped.parts.length, 4);
+    assert.equal(clipped.parts.at(-1).text, clipped.prompt);
+    assert.match(clipped.prompt, /^IMAGE_1:[\s\S]*IMAGE_3: user extra[\s\S]*Coat: dark wool/);
+    assert.doesNotMatch(clipped.prompt, /Keep the details|IMAGE_4|char extra/);
+    const muted = await generate({sendRefDescriptions:false});
+    assert.doesNotMatch(muted.parts.at(-1).text, /Map|Hat|Coat|dark wool|IMAGE_5/);
+    const plain = await generate({sendUserAvatar:false,sendCharAvatar:false,lorebooks:[],imageContextEnabled:false});
+    assert.deepEqual(plain.parts, [{text:plain.prompt}]);
+    assert.doesNotMatch(plain.prompt, /Keep the details|IMAGE_/);
+    contracts.push({id:'gemini-reference-layout',standard,grouped,clipped,muted,plain});
+    checks.push('Gemini profile switches between interleaved and images-first requests with matching Debug prompts');
+    await profiles.selectOption(original);
+    await page.evaluate(() => { app.settings.lorebooks = []; });
+}
+
 async function checkModelRouting(page, checks, contracts) {
     const submit = (apiType, endpoint, model) => page.evaluate(async settings => {
         Object.assign(app.settings, settings);
@@ -202,6 +261,7 @@ async function checkBananaModels(page, checks, contracts) {
     const geminiProfile = await profilesPicker.inputValue();
     await page.evaluate(id => {window.catalog=[id,'google/gemini-3-pro-image'];},routerId);
     await page.locator('#iig_api_type').selectOption('openrouter');
+    assert.ok(await page.locator('#iig_gemini_images_first').isHidden());
     await picker.selectOption(routerId);
     assert.equal(await size.locator('option[value="8K"]').count(), 0);
     assert.equal(await size.inputValue(), '1K');
@@ -340,6 +400,7 @@ async function checkBananaModels(page, checks, contracts) {
         }
         await checkModelPicker(page, checks, contracts);
         await checkBananaModels(page, checks, contracts);
+        await checkGeminiReferenceLayout(page, checks, contracts);
         await checkModelRouting(page, checks, contracts);
         await checkOpenAIOverrides(page, checks, contracts);
         assert.deepEqual(errors,[]);

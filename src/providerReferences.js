@@ -49,14 +49,19 @@ export async function collectProviderReferences({ messageId, matchedAdditionalRe
         }
     }
 
-    for (const ref of matchedAdditionalRefs) {
+    for (const [matchedIndex, ref] of matchedAdditionalRefs.entries()) {
         if (refs.length >= maxRefs) break;
         const imagePath = normalizeStoredImagePath(ref.imagePath);
         if (!imagePath) continue;
         const image = format === 'dataUrl'
             ? await imageUrlToDataUrl(imagePath, requestOptions)
             : await imageUrlToBase64(imagePath, requestOptions);
-        if (image) refs.push(makeReferenceObject(image, additionalReferenceDescription(ref, settings), 'additional'));
+        // Text-only and failed matches have no image slot, so retain the original match index.
+        if (image) {
+            const attachment = makeReferenceObject(image, additionalReferenceDescription(ref, settings), 'additional');
+            attachment.matchedIndex = matchedIndex;
+            refs.push(attachment);
+        }
     }
 
     if (settings.imageContextEnabled && refs.length < maxRefs) {
